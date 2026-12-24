@@ -20,6 +20,7 @@ dist/
 workspace/*.db
 workspace/*.db-wal
 workspace/*.db-shm
+workspace/change_state.json
 workspace/missions/*
 !workspace/missions/.gitkeep
 workspace/office-*/

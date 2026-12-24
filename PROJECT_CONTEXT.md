@@ -1,8 +1,8 @@
 # PROJECT_CONTEXT — Football QA Agents
 
-Date du point de reprise : 13 novembre 2026  
-Dernière action terminée : **0.9.1 — lien du bureau virtuel dans Telegram** (13 novembre 2026). Le bot renvoie désormais `http://127.0.0.1:5180/?mission_id=<id>` à la création d'une mission et lors d'un `/approve` (réglage `OFFICE_URL`). La phase 9 est terminée : rapport `reports/phase-9-hardening.md`. Suite : **161 passed**, `ruff check .` sans erreur.  
-État global : **phases 1 à 9 terminées**.
+Date du point de reprise : 24 décembre 2026  
+Dernière action terminée : **0.10.0 — détecteur de changements (POC) + aperçu Telegram** (24 décembre 2026). `scripts/detect_changes.py` compare le dépôt `Football` au dernier SHA enregistré (`workspace/change_state.json`), classe les fichiers par zone et compare l'OpenAPI de la stack de test ; `app/orchestrator/change_plan.py` propose un plan de tests déterministe (enrichi par Gemini si activé) et une recommandation de synchronisation, sans rien exécuter. Côté Telegram, `/changes` (ou texte libre « quoi de neuf », « changements », « nouveautés ») affiche l'aperçu avec deux boutons : **Synchroniser la stack de test** (rebuild Docker explicite puis `record_baseline(..., synced=True)`) ou **Ignorer pour l'instant** (`acknowledge_changes`, sans rebuild). `--record` mémorise SHA + snapshot après validation ; sans clic/option, l'état n'est pas modifié. Suite : **213 passed**, `ruff check .` sans erreur.  
+État global : **phases 1 à 9 terminées ; POC détecteur de changements livré (0.10.0)**.
 > **Point de reprise — lire ceci en premier**
 >
 > - `main` contient les phases 1 à 8, y compris le **test réel du bot
@@ -11,9 +11,10 @@ Dernière action terminée : **0.9.1 — lien du bureau virtuel dans Telegram** 
 > - Puis :
 >   1. `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
 >   2. `.venv\Scripts\python.exe -m ruff check .` → attendu **All checks passed**
->   3. `.venv\Scripts\python.exe -m pytest` → attendu **`161 passed`**
+>   3. `.venv\Scripts\python.exe -m pytest` → attendu **`213 passed`**
 >   4. `.venv\Scripts\python.exe -m playwright install chromium`
 >   5. démarrer la stack `football-qa-test`, puis `.venv\Scripts\python.exe scripts\run_phase6_mission.py`
+>   6. POC détecteur de changements : `.venv\Scripts\python.exe scripts\detect_changes.py` (aucune exécution de test ; `--record` pour mémoriser après validation) ; côté Telegram : `/changes` puis bouton **Synchroniser la stack de test** ou **Ignorer pour l'instant**
 > - Le projet cible `football-qa`, les clés et la stack de test sont
 >   désormais disponibles sur le PC personnel : les missions réelles y sont
 >   possibles.
@@ -94,9 +95,9 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
 
 - Le projet QA actuel est dans `C:\Users\MAbdo\Desktop\Football\football-qa-agents`.
 - Le projet cible est présent sur cette machine :
-  `C:\Users\MAbdo\Desktop\Football\MyFinalProject` (dépôt `MyFinalProject`,
+  `C:\Users\MAbdo\Desktop\Football\Football` (dépôt `Football`,
   `main` = V3). C'est le chemin attendu par `infra/docker-compose.test.yml`
-  (`../../MyFinalProject/...`) depuis le 24/11/2026.
+  (`../../Football/...`) depuis le 24/11/2026.
 - Le dossier `C:\Users\MAbdo\Desktop\Football-project\MyFinalProject` reste à
   ne pas utiliser.
 - Docker Desktop est installé (`%LOCALAPPDATA%\Programs\DockerDesktop`) et le
@@ -117,7 +118,7 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
   installées.
 - `.env` complété : **clés Gemini et Telegram disponibles**,
   `REAL_AGENTS_ENABLED=true`. Les valeurs ne sont jamais affichées.
-- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **161 passed**.
+- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **213 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l’exécution UI réelle fonctionne.
 - Dépôt Git initialisé sur la branche `main` (commit initial `2a3c929`) ;
@@ -137,11 +138,11 @@ on travaille.**
 |---|---|---|
 | Utilisateur Windows | `stgadmin` | `MAbdo` |
 | Projet QA | `C:\Users\stgadmin\Desktop\football-qa-agents` | `C:\Users\MAbdo\Desktop\Football\football-qa-agents` |
-| Projet cible `football-qa` | présent (`C:\Users\stgadmin\Desktop\football-qa`) | présent (`C:\Users\MAbdo\Desktop\Football\MyFinalProject`) |
+| Projet cible `football-qa` | présent (`C:\Users\stgadmin\Desktop\football-qa`) | présent (`C:\Users\MAbdo\Desktop\Football\Football`) |
 | Stack de test Docker | opérationnelle | opérationnelle |
 | `.env` | clés Gemini + Telegram présentes | clés Gemini + Telegram présentes |
 | Python | 3.12 avec `.venv` existant | 3.12.10, `.venv` prêt |
-| Tests | 161 après `git pull` sur `main` | **161 passed** |
+| Tests | 213 après `git pull` sur `main` | **213 passed** |
 
 Conséquences :
 
@@ -152,7 +153,7 @@ Conséquences :
   des chemins `stgadmin` : ce sont des traces du PC professionnel, pas une
   configuration à reproduire sur le PC personnel.
 - Sur le PC personnel, le projet cible est une **copie** de
-  `MyFinalProject` : si une correction est faite côté application, la reporter
+  `Football` : si une correction est faite côté application, la reporter
   aussi dans la copie (ou recopier le dossier) avant de relancer une mission.
 
 ### Reprise sur le PC professionnel
@@ -171,7 +172,7 @@ git pull --ff-only origin main
 
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m ruff check .   # attendu : All checks passed
-.venv\Scripts\python.exe -m pytest          # attendu : 161 passed
+.venv\Scripts\python.exe -m pytest          # attendu : 213 passed
 .venv\Scripts\python.exe -m playwright install chromium
 ```
 
@@ -920,9 +921,9 @@ docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -
 ```
 
 > **Prérequis** : le projet cible doit être présent dans le dossier voisin
-> `MyFinalProject` (le compose référence `../../MyFinalProject/backend` et
-> `../../MyFinalProject/frontend`). Sur cette machine, il est présent en
-> `C:\Users\MAbdo\Desktop\Football\MyFinalProject`.
+> `Football` (le compose référence `../../Football/backend` et
+> `../../Football/frontend`). Sur cette machine, il est présent en
+> `C:\Users\MAbdo\Desktop\Football\Football`.
 
 Vérifier :
 
@@ -1101,7 +1102,7 @@ allure serve reports\allure-results\<mission_id>
 - Les sondes refusent toute cible autre que `localhost:8002`.
 - Le projet `football-qa-agents` est initialisé en Git sur `main` (commit initial `2a3c929`).
 - Le travail se fait sur **deux PC** : PC professionnel (`stgadmin`) et PC personnel (`MAbdo`, actuel). Les deux disposent désormais du projet cible, des clés et de la stack de test.
-- Le projet cible utilisé sur le PC personnel est `C:\Users\MAbdo\Desktop\Football\MyFinalProject` (dépôt `MyFinalProject`, `main` = V3), voisin de `football-qa-agents`. `Football-project\MyFinalProject` reste à ne pas utiliser.
+- Le projet cible utilisé sur le PC personnel est `C:\Users\MAbdo\Desktop\Football\Football` (dépôt `Football`, `main` = V3), voisin de `football-qa-agents`. `Football-project\MyFinalProject` reste à ne pas utiliser.
 - `.env` contient les clés Gemini et Telegram et `REAL_AGENTS_ENABLED=true` ; ne jamais afficher ces valeurs.
 - Les agents 4 et 5 (API Automation, UI Automation) sont réels et validés **en réel** (27/27 API, 11/11 UI, 0 anomalie, mission `7e30889c18cd`).
 - Les agents 6 (DevOps) et 7 (reporter) sont réels depuis la phase 7. Le DevOps ne pousse jamais sur `main`, ne force jamais un push et ne fusionne jamais : il ouvre une PR. Le mode préparation est le comportement par défaut.

@@ -7,8 +7,8 @@
 ![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C?logo=langchain&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT-3DA639)
 
-> **Statut : 0.9.x — fonctionnel et durci, utilisé en local.**
-> Les 9 phases de construction sont terminées. Le système n'est pas déployé publiquement et
+> **Statut : 0.10.x — fonctionnel et durci, utilisé en local.**
+> Les 9 phases de construction sont terminées ; le POC « détecteur de changements » est ajouté en 0.10.0. Le système n'est pas déployé publiquement et
 > nécessite un environnement local (voir **Limites**).
 > Points ouverts : [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -50,8 +50,8 @@ Vue simplifiée : 7 agents spécialisés autour d'un manager. Le code de chaque 
 
 ## Ce qui est réellement vérifié
 
-- **161 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
-  sécurité, bureau virtuel, agents, cohérence documentaire. Ce chiffre ne décrit **pas** les
+- **213 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
+  sécurité, bureau virtuel, agents, détecteur de changements, boutons Telegram, cohérence documentaire. Ce chiffre ne décrit **pas** les
   tests générés pour l'application cible.
 - **CI** : `ruff check` puis `pytest` sur chaque pull request et sur `main`, Python 3.12,
   sans clé et sans réseau.
@@ -84,12 +84,37 @@ docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -
 Commandes détaillées, configuration des clés Gemini et Telegram, missions par phase et
 dépannage : [`docs/GUIDE.md`](docs/GUIDE.md).
 
+## Détecteur de changements (POC)
+
+Commande explicite qui compare le dépôt cible à la dernière référence enregistrée
+et propose un plan de tests, sans l'exécuter :
+
+```powershell
+.venv\Scripts\python.exe scripts\detect_changes.py            # affiche le plan, ne modifie rien
+.venv\Scripts\python.exe scripts\detect_changes.py --record   # mémorise SHA + OpenAPI après validation
+```
+
+- Lecture seule sur le dépôt cible (`git fetch` sans modification de l'arbre).
+- N'exécute aucun test et ne crée aucune mission automatique.
+- Plan déterministe (zones API/UI + diff OpenAPI) ; Gemini enrichit la synthèse
+  si activé, avec repli silencieux.
+- Côté Telegram : `/changes` (ou texte libre « quoi de neuf », « changements »,
+  « nouveautés ») affiche l'aperçu et deux boutons explicites —
+  **Synchroniser la stack de test** (rebuild Docker puis enregistrement du SHA)
+  ou **Ignorer pour l'instant** (aucun rebuild, la stack reste en retard
+  visiblement).
+- Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
+  cours… » (puis l'aperçu). Une commande mal orthographiée (`/change`) suggère
+  la plus proche (`/changes`) ; un mot seul ressemblant à une commande (`help`)
+  renvoie « tapez `/help` » ; les mots seuls `change`, `changes`, `changement`
+  déclenchent l'aperçu.
+
 ## Structure
 
 ```text
 app/          manager, planificateur, agents, outils, sécurité
 app/llm/      client LLM avec repli déterministe hors ligne
-app/tools/    sondes API, suites générées, Allure, DevOps
+app/tools/    sondes API, suites générées, Allure, DevOps, détecteur de changements
 office/       bureau virtuel 2D (HTML/CSS/JS, sans build)
 infra/        stack Docker de test isolée
 scripts/      lancement des missions par phase
@@ -109,7 +134,7 @@ workspace/    espaces de travail par mission
 ## Limites
 
 - **Non reproductible en l'état** : `infra/docker-compose.test.yml` construit l'application cible
-  depuis un dossier voisin (`../../MyFinalProject`), absent du dépôt public. C'est le premier point
+  depuis un dossier voisin (`../../Football`), absent du dépôt public. C'est le premier point
   de la feuille de route.
 - Le système est conçu pour un **usage local mono-utilisateur**, pas pour un déploiement partagé.
 - Sans clé LLM, les agents basculent sur un **repli déterministe** : les tests passent, mais
