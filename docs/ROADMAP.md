@@ -8,7 +8,7 @@ c'est de la **reproductibilité**.
 ## Point bloquant à traiter en premier
 
 - [ ] **Rendre la stack de test autonome.** `infra/docker-compose.test.yml` construit
-      l'application cible depuis `../../MyFinalProject/backend` et `../../MyFinalProject/frontend`,
+      l'application cible depuis `../../Football/backend` et `../../Football/frontend`,
       deux dossiers absents du dépôt public. Tant que ce n'est pas corrigé, personne ne peut
       reproduire une mission sans posséder l'arborescence locale d'origine.
       Piste : pointer vers `../../football-qa/` (dépôt public) ou accepter un chemin en variable

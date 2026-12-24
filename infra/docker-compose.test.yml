@@ -19,7 +19,7 @@ services:
 
   backend:
     build:
-      context: ../../MyFinalProject/backend
+      context: ../../Football/backend
     environment:
       DATABASE_URL: postgresql+psycopg://football:football@db:5432/footballqa_test
       JWT_SECRET: test-only-jwt-secret-football-qa-2026
@@ -39,7 +39,7 @@ services:
 
   frontend:
     build:
-      context: ../../MyFinalProject/frontend
+      context: ../../Football/frontend
     ports:
       - "127.0.0.1:5175:80"
     depends_on:

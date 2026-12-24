@@ -24,6 +24,61 @@ retard. En cas de doute, mettre à jour les trois.
 
 ---
 
+## [0.10.0] - 2026-12-24 - Détecteur de changements (POC)
+
+### Ajouté
+
+- **Détecteur de changements en lecture seule** (`app/tools/change_detector.py`,
+  `scripts/detect_changes.py`) : compare la révision Git courante (branche
+  distante après `git fetch` ou copie locale) au dernier SHA enregistré dans
+  `workspace/change_state.json`, liste les commits, classe les fichiers modifiés
+  par zone (API, UI, docs, CI, infra) et compare les opérations OpenAPI de la
+  stack de test à un snapshot précédent. Aucune écriture dans le dépôt cible,
+  aucune exécution de test, aucune mission automatique.
+- **Plan d'impact déterministe** (`app/orchestrator/change_plan.py`) : propose
+  les agents à solliciter (`api_tester`, `api_automation`, `test_designer`,
+  `ui_automation`) selon les zones et le diff OpenAPI. L'analyse Gemini
+  (optionnelle, si `REAL_AGENTS_ENABLED=true` et clé présente) enrichit la
+  synthèse sans modifier le routage ; repli déterministe en cas d'échec.
+- **Mémorisation explicite** : `--record` enregistre SHA et snapshot OpenAPI
+  (secrets connus expurgés) après validation du plan ; sans `--record`, l'état
+  n'est jamais modifié.
+- **Aperçu Telegram `/changes` et boutons inline** (`app/telegram/gateway.py`) :
+  `/changes` (ou texte libre « quoi de neuf », « changements », « nouveautés »…)
+  affiche commits, zones, diff OpenAPI, recommandation et plan proposé, avec
+  l'état de la stack de test (`synced_sha`). Deux boutons explicites :
+  « Synchroniser la stack de test » (reconstruit la stack puis enregistre SHA +
+  snapshot OpenAPI) et « Ignorer pour l'instant » (avance seulement la
+  référence `last_sha`, sans rebuild). Un clic périmé (SHA modifié entre-temps)
+  est refusé ; aucune action avant clic.
+- **Reconstruction de stack** (`app/tools/stack_sync.py`) : commande Docker sans
+  shell, timeout configurable (`CHANGE_SYNC_TIMEOUT_SECONDS`), sortie expurgée
+  des secrets et tronquée.
+- **Recommandation de synchronisation** dans le plan d'impact : rebuild
+  recommandé si zone API/UI ou OpenAPI touché ; non nécessaire pour
+  documentation/configuration seule.
+- **Réglages** (`app/config.py`, `.env.example`) : `CHANGE_REPO_DIR`,
+  `CHANGE_REMOTE`, `CHANGE_BRANCH`, `CHANGE_STATE_PATH`,
+  `CHANGE_TIMEOUT_SECONDS`, `CHANGE_SYNC_TIMEOUT_SECONDS`.
+- **Retour utilisateur Telegram** (`app/telegram/gateway.py`) : `/changes`
+  envoie d'abord « ⏳ Analyse des changements en cours… » avec indicateur
+  d'activité (`send_chat_action`), puis l'aperçu. Une commande inconnue proche
+  d'une commande existante (`/change`) propose la commande correcte
+  (`/changes`) ; un mot seul ressemblant à une commande (`help`, `status`…)
+  renvoie « Commande incomplète : tapez `/help` ». Les mots seuls `change`,
+  `changes`, `changement` déclenchent l'aperçu au lieu de créer une mission.
+- **Tests** : `tests/test_change_detector.py`, `tests/test_change_plan.py`,
+  `tests/test_stack_sync.py` et `tests/test_telegram_changes.py` (52 tests
+  ajoutés, hors ligne : dépôt Git temporaire, diff OpenAPI, état, repli LLM,
+  rédaction des secrets, boutons Telegram, chargement et suggestion de commande).
+
+### Vérifié
+
+- `ruff check .` : aucune erreur.
+- Suite complète : **213 passed**, hors ligne, sans clé.
+
+---
+
 ## [0.9.1] - 2026-11-13 - Lien du bureau virtuel dans Telegram
 
 ### Ajouté

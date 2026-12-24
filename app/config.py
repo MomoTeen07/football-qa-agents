@@ -56,6 +56,14 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # Détecteur de changements (POC) : dépôt Git cible et état local.
+    change_repo_dir: Path = PROJECT_ROOT.parent / "Football"
+    change_remote: str = "origin"
+    change_branch: str = "main"
+    change_state_path: Path | None = None
+    change_timeout_seconds: float = 30.0
+    change_sync_timeout_seconds: float = 900.0
+
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
         env_file_encoding="utf-8",

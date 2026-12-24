@@ -19,8 +19,8 @@ Système multi-agents QA pour tester l'application locale `football-qa`.
 - Toute modification doit aussi mettre à jour **`README.md`** et
   **`PROJECT_CONTEXT.md`**. Une PR n'est pas terminée si l'un des trois fichiers
   est en retard.
-- Dernière entrée publiée : **0.9.1 — Lien du bureau virtuel dans Telegram**
-  (13 novembre 2026). Phase 9 terminée ; rapport final :
+- Dernière entrée publiée : **0.10.0 — Détecteur de changements (POC)**
+  (24 décembre 2026). Phase 9 terminée ; rapport final :
   `reports/phase-9-hardening.md`.
 
 ## Intégration continue
@@ -55,11 +55,11 @@ tests/                Tests du système multi-agents
 - `.env` complété : **clés Gemini et Telegram disponibles**,
   `REAL_AGENTS_ENABLED=true` → agents réels actifs. Les valeurs ne sont
   jamais affichées ni versionnées.
-- `.venv\Scripts\python.exe -m pytest` → **161 passed**.
+- `.venv\Scripts\python.exe -m pytest` → **213 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l'exécution UI réelle est possible.
 - Projet cible `football-qa` présent à côté du projet QA
-  (`C:\Users\MAbdo\Desktop\Football\MyFinalProject`).
+  (`C:\Users\MAbdo\Desktop\Football\Football`).
 - Stack de test `football-qa-test` construite et saine (`8002`/`5175`/`5434`).
 - **GitHub CLI** `gh` 2.103.3 installé via winget et authentifié via le
   navigateur ; le jeton reste dans le keyring Windows, jamais dans le projet.
@@ -79,10 +79,10 @@ régression : il faut d'abord identifier la machine.
 | Projet cible `football-qa` | présent | présent |
 | Stack de test Docker | opérationnelle | opérationnelle |
 | Clés Gemini / Telegram | présentes dans `.env` | présentes dans `.env` |
-| Tests unitaires | à jour après `git pull` sur `main` | **161 passed** |
+| Tests unitaires | à jour après `git pull` sur `main` | **213 passed** |
 
 Les deux PC permettent désormais les missions réelles. Sur le PC personnel, le
-projet cible est une copie de travail du dépôt `MyFinalProject` ; en cas de
+projet cible est une copie de travail du dépôt `Football` ; en cas de
 doute sur la version, comparer les deux dossiers avant de conclure à une
 régression.
 
@@ -143,10 +143,10 @@ Précautions :
 
 ## Prérequis pour les missions réelles
 
-Le compose de test référence `../../MyFinalProject/backend` et
-`../../MyFinalProject/frontend`, c'est-à-dire le dépôt `MyFinalProject`
+Le compose de test référence `../../Football/backend` et
+`../../Football/frontend`, c'est-à-dire le dépôt `Football`
 **voisin** de `football-qa-agents`. Sur le PC personnel, il se trouve en
-`C:\Users\MAbdo\Desktop\Football\MyFinalProject`.
+`C:\Users\MAbdo\Desktop\Football\Football`.
 
 Sans ce dossier, la stack `8002`/`5175` ne peut pas être construite et les
 missions réelles sont bloquées. Le compose ne modifie jamais la base réelle :
@@ -194,9 +194,48 @@ docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -
 # Vérifier l'état
 docker compose -f infra/docker-compose.test.yml -p football-qa-test ps
 
+# Détecter les changements du dépôt cible et proposer un plan (POC, sans exécution)
+.venv\Scripts\python.exe scripts\detect_changes.py
+.venv\Scripts\python.exe scripts\detect_changes.py --record
+
 # Arrêter la stack de test
 docker compose -f infra/docker-compose.test.yml -p football-qa-test down
 ```
+
+## Détecteur de changements (POC)
+
+`scripts/detect_changes.py` lit le dépôt cible (`CHANGE_REPO_DIR`, par défaut
+`..\Football`), récupère `origin/main` par `git fetch` en lecture seule, puis
+compare au dernier SHA enregistré dans `workspace/change_state.json` :
+commits, fichiers classés par zone (API, UI, docs, CI, infra) et diff OpenAPI
+de la stack de test (`/openapi.json`).
+
+Sortie : rapport lisible + **plan de tests proposé** (agents `api_tester`,
+`api_automation`, `test_designer`, `ui_automation`) — aucun test n'est exécuté.
+L'analyse Gemini est optionnelle (`REAL_AGENTS_ENABLED=true`) et le routage
+reste déterministe. `--record` enregistre le SHA et le snapshot OpenAPI après
+validation ; sans cette option, l'état n'est pas modifié. Options : `--repo`,
+`--remote`, `--branch`, `--no-fetch`, `--json`.
+
+Côté Telegram, `/changes` (ou un texte libre contenant « quoi de neuf »,
+« changements », « nouveautés »…) affiche le même aperçu et propose deux
+boutons inline : **Synchroniser la stack de test** (lance
+`docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -d --wait`
+puis enregistre `last_sha`, `synced_sha` et le snapshot OpenAPI) ou **Ignorer
+pour l'instant** (avance seulement `last_sha`, sans rebuild ; la stack reste
+signalée en retard). Un clic dont le SHA ne correspond plus à la révision
+courante est refusé.
+
+Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
+cours… » (avec indicateur d'activité) puis l'aperçu. Une commande inconnue
+proche d'une commande existante (`/change`) affiche « Vouliez-vous dire
+/changes ? » ; un mot seul ressemblant à une commande (`help`, `status`…)
+affiche « Commande incomplète : tapez `/help` ». Les mots seuls `change`,
+`changes`, `changement` déclenchent aussi l'aperçu.
+
+État local (`workspace/change_state.json`) : `last_sha` (référence de
+comparaison), `synced_sha` (dernière stack réellement reconstruite), `openapi`
+(snapshot). Aucune action n'est déclenchée sans clic ou commande explicite.
 
 ## Telegram
 
@@ -212,6 +251,7 @@ présent dans l'allowlist. Aucun scheduler ni mission automatique.
 |---|---|
 | `/start` | Présentation et rappel des commandes |
 | `/help` | Aide |
+| `/changes` | Aperçu des changements (commits, zones, OpenAPI, plan) + boutons Synchroniser / Ignorer |
 | `/status <mission_id>` | Statut, tâches et dernier événement |
 | `/missions` | Missions récentes |
 | `/approve <mission_id>` | Approbation explicite puis exécution |
