@@ -133,6 +133,7 @@ class SqliteStore:
                     CREATE TABLE IF NOT EXISTS missions (
                         id TEXT PRIMARY KEY,
                         instruction TEXT NOT NULL,
+                        scope TEXT,
                         status TEXT NOT NULL,
                         requires_approval INTEGER NOT NULL DEFAULT 0,
                         approval_reason TEXT,
@@ -171,6 +172,14 @@ class SqliteStore:
                         ON events(mission_id);
                     """
                 )
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(missions)")
+                }
+                if "scope" not in columns:
+                    connection.execute(
+                        "ALTER TABLE missions ADD COLUMN scope TEXT"
+                    )
         except sqlite3.DatabaseError as exc:
             raise StorageError(
                 "Impossible d'initialiser la base SQLite locale "
@@ -185,6 +194,7 @@ class SqliteStore:
         return Mission(
             id=row["id"],
             instruction=row["instruction"],
+            scope=row["scope"] if "scope" in row.keys() else None,
             status=MissionStatus(row["status"]),
             requires_approval=bool(row["requires_approval"]),
             approval_reason=row["approval_reason"],
@@ -217,13 +227,14 @@ class SqliteStore:
             connection.execute(
                 """
                 INSERT INTO missions (
-                    id, instruction, status, requires_approval,
+                    id, instruction, scope, status, requires_approval,
                     approval_reason, report_path, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mission.id,
                     mission.instruction,
+                    mission.scope,
                     mission.status.value,
                     int(mission.requires_approval),
                     mission.approval_reason,

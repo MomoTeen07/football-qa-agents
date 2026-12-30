@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
 from difflib import get_close_matches
+from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -31,12 +33,22 @@ from app.orchestrator.change_plan import (
     build_change_plan,
 )
 from app.orchestrator.manager import Manager
+from app.orchestrator.planner import (
+    SCOPE_ALL,
+    SCOPE_ANALYST,
+    SCOPE_API,
+    SCOPE_DESIGN,
+    SCOPE_DEVOPS,
+    SCOPE_UI,
+)
+from app.security import ensure_within, validate_mission_id
 from app.telegram.auth import DENIED_MESSAGE, is_allowed
 from app.tools.change_detector import (
     ChangeDetectionError,
     ChangeDetector,
     ChangeReport,
     acknowledge_changes,
+    clear_pending_change,
     load_state,
     record_baseline,
 )
@@ -45,10 +57,17 @@ from app.tools.stack_sync import SyncResult, sync_test_stack
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 3900
+MAX_PREVIEW_DIFF_CHARS = 1200
+MAX_PREVIEW_FILES = 25
 RECENT_MISSIONS_LIMIT = 10
 SECRET_PLACEHOLDER = "[redacted]"
 # Telegram n'affiche « en train d'écrire… » que quelques secondes : on le répète.
 TYPING_INTERVAL_SECONDS = 4.0
+
+FREE_TEXT_DISABLED_TEXT = (
+    "Texte libre désactivé. Utilisez une commande explicite de /help "
+    "(ex. /changes, /testchange, /testapi, /testall)."
+)
 
 START_TEXT = (
     "Bonjour, je suis le Manager QA local de Football QA.\n\n"
@@ -56,59 +75,82 @@ START_TEXT = (
     "mission automatique.\n\n"
     "Commandes disponibles :\n"
     "/help — afficher l'aide\n"
-    "/changes — aperçu des changements du dépôt cible (sans rien exécuter)\n"
-    "/missions — lister les missions récentes\n"
-    "/status <mission_id> — consulter une mission\n"
-    "/approve <mission_id> — approuver puis exécuter une mission\n"
-    "/stop <mission_id> — demander l'annulation d'une mission\n\n"
-    "Vous pouvez aussi envoyer un texte libre pour créer puis exécuter une "
-    "mission."
+    "/changes — aperçu des changements (fichiers + diff) et synchronisation\n"
+    "/testchange — tester uniquement les changements synchronisés\n"
+    "/testapi — tester l'API (sondes + automatisation)\n"
+    "/testui — tester l'interface (Playwright)\n"
+    "/testall — campagne complète API + UI\n"
+    "/testanalyst, /testdesign, /testreport — agents d'analyse et rapport\n"
+    "/testdevops — préparation DevOps (approbation requise)\n"
+    "/missions, /status <id>, /approve <id>, /stop <id>\n\n"
+    "Le texte libre est désactivé : utilisez uniquement les commandes."
 )
 
 HELP_TEXT = (
     "Aide — Manager QA local\n\n"
-    "/start — présentation du bot\n"
-    "/help — cette aide\n"
+    "Changements :\n"
     "/changes — comparer le dépôt cible au dernier SHA enregistré, afficher "
-    "les changements et proposer un plan ; rien n'est exécuté sans votre "
-    "choix\n"
+    "les fichiers et le diff, puis proposer Synchroniser / Ignorer\n"
+    "/testchange — tester les changements qui viennent d'être synchronisés\n\n"
+    "Tests (exécution directe sur la stack de test isolée) :\n"
+    "/testanalyst — QA Analyst : analyse et stratégie\n"
+    "/testdesign — Test Designer : conception des cas\n"
+    "/testapi — API Tester + API Automation\n"
+    "/testui — UI Automation (Playwright)\n"
+    "/testall — campagne complète API + UI\n"
+    "/testreport [mission_id] — afficher le dernier rapport (ou celui d'une "
+    "mission)\n"
+    "/testdevops — DevOps : prépare une branche/PR, approbation /approve "
+    "obligatoire\n\n"
+    "Suivi :\n"
     "/missions — afficher les 10 missions les plus récentes\n"
     "/status <mission_id> — statut, tâches et dernier événement\n"
     "/approve <mission_id> — approuver explicitement puis exécuter\n"
-    "/stop <mission_id> — demander l'annulation\n"
-    "Texte libre contenant « quoi de neuf » ou « changements » : même aperçu "
-    "que /changes, sans créer de mission.\n"
-    "Bureau virtuel : le lien local est renvoyé à la création d'une mission.\n\n"
-    "Texte libre : crée une mission puis l'exécute. Si une approbation est "
-    "nécessaire, la mission n'est pas exécutée et le motif est affiché.\n\n"
-    "Aucune mission n'est lancée sans message explicite. Aucun planificateur "
-    "n'est actif."
+    "/stop <mission_id> — demander l'annulation\n\n"
+    "Le texte libre est désactivé. Aucune mission n'est créée sans commande "
+    "explicite ; aucun planificateur automatique n'est actif."
 )
 
-CHANGE_REQUEST_KEYWORDS = (
-    "quoi de neuf",
-    "quoi de nouveau",
-    "qu'est-ce qui a changé",
-    "qu'est ce qui a change",
-    "qu'est-ce qui a change",
-    "quest-ce qui a change",
-    "changé depuis",
-    "change depuis",
-    "changements",
-    "nouveautés",
-    "nouveautes",
-    "modifications récentes",
-    "modifications recentes",
-)
-
-BARE_CHANGE_INTENTS = frozenset(
-    {"change", "changes", "changement", "changements", "nouveaute", "nouveautes"}
-)
+TEST_SCOPE_COMMANDS = {
+    "testanalyst": (
+        SCOPE_ANALYST,
+        "Analyse QA de l'application (/testanalyst)",
+    ),
+    "testdesign": (
+        SCOPE_DESIGN,
+        "Conception des cas de test (/testdesign)",
+    ),
+    "testapi": (
+        SCOPE_API,
+        "Test API de l'application (/testapi)",
+    ),
+    "testui": (
+        SCOPE_UI,
+        "Test UI de l'application (/testui)",
+    ),
+    "testdevops": (
+        SCOPE_DEVOPS,
+        "Préparation DevOps (/testdevops)",
+    ),
+    "testall": (
+        SCOPE_ALL,
+        "Campagne complète API et UI (/testall)",
+    ),
+}
 
 KNOWN_COMMANDS = (
     "start",
     "help",
     "changes",
+    "change",
+    "testchange",
+    "testanalyst",
+    "testdesign",
+    "testapi",
+    "testui",
+    "testdevops",
+    "testall",
+    "testreport",
     "missions",
     "status",
     "approve",
@@ -221,6 +263,15 @@ class TelegramGateway:
         application.add_handler(CommandHandler("start", self._start))
         application.add_handler(CommandHandler("help", self._help))
         application.add_handler(CommandHandler("changes", self._changes))
+        application.add_handler(CommandHandler("change", self._changes))
+        application.add_handler(CommandHandler("testchange", self._testchange))
+        application.add_handler(CommandHandler("testanalyst", self._testanalyst))
+        application.add_handler(CommandHandler("testdesign", self._testdesign))
+        application.add_handler(CommandHandler("testapi", self._testapi))
+        application.add_handler(CommandHandler("testui", self._testui))
+        application.add_handler(CommandHandler("testdevops", self._testdevops))
+        application.add_handler(CommandHandler("testall", self._testall))
+        application.add_handler(CommandHandler("testreport", self._testreport))
         application.add_handler(CommandHandler("status", self._status))
         application.add_handler(CommandHandler("missions", self._missions))
         application.add_handler(CommandHandler("approve", self._approve))
@@ -228,7 +279,7 @@ class TelegramGateway:
         application.add_handler(
             CallbackQueryHandler(
                 self._change_callback,
-                pattern=r"^change:(sync|ignore):[0-9a-fA-F]{7,40}$",
+                pattern=r"^change:(sync|ignore|diff):[0-9a-fA-F]{7,40}$",
             )
         )
         application.add_handler(
@@ -408,26 +459,60 @@ class TelegramGateway:
             return
 
         message = update.effective_message
-        instruction = (message.text or "").strip() if message is not None else ""
-        if not instruction:
+        text = (message.text or "").strip() if message is not None else ""
+        if not text:
             return
+        await self._reply(update, FREE_TEXT_DISABLED_TEXT)
 
-        if _is_change_request(instruction):
-            await self._send_change_preview(update)
+    async def _testanalyst(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testanalyst")
+
+    async def _testdesign(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testdesign")
+
+    async def _testapi(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testapi")
+
+    async def _testui(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testui")
+
+    async def _testdevops(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testdevops")
+
+    async def _testall(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        await self._run_test_command(update, "testall")
+
+    async def _run_test_command(self, update: Update, command: str) -> None:
+        if not self._user_is_allowed(update):
             return
-
-        bare_command = _bare_command_suggestion(instruction)
-        if bare_command is not None:
+        scope, instruction = TEST_SCOPE_COMMANDS[command]
+        try:
+            manager = await asyncio.to_thread(self.managers.get)
+            mission = await asyncio.to_thread(
+                manager.create_mission, instruction, scope=scope
+            )
+        except Exception:
             await self._reply(
-                update,
-                f"Commande incomplète : tapez `/{bare_command}` "
-                "(avec la barre oblique), ou /help pour la liste des commandes.",
+                update, "⚠️ Impossible de créer la mission. Consultez les logs locaux."
             )
             return
+        await self._execute_created_mission(update, mission)
 
-        manager = await asyncio.to_thread(self.managers.get)
-        mission = await asyncio.to_thread(manager.create_mission, instruction)
-
+    async def _execute_created_mission(
+        self, update: Update, mission: Mission
+    ) -> None:
         if mission.requires_approval:
             approval = (
                 f"Mission {mission.id} créée.\n"
@@ -462,6 +547,152 @@ class TelegramGateway:
             update,
             _mission_result_text(mission, duration_s=duration_s),
         )
+
+    async def _testchange(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        if not self._user_is_allowed(update):
+            return
+        await self._reply(update, "⏳ Vérification des changements en attente…")
+        try:
+            report = await asyncio.to_thread(self._detect_report)
+        except (ChangeDetectionError, ValueError) as exc:
+            await self._reply(update, f"⚠️ Détection impossible : {exc}")
+            return
+        state = await asyncio.to_thread(load_state, self.settings)
+        pending = state.get("pending_change")
+        if not isinstance(pending, dict):
+            if report.files or report.openapi.has_changes:
+                await self._reply(
+                    update,
+                    "⚠️ Des changements ne sont pas synchronisés. Faites /changes "
+                    "puis cliquez sur Synchroniser la stack de test.",
+                )
+            else:
+                await self._reply(
+                    update,
+                    "Aucun changement en attente de test. Faites /changes après "
+                    "une modification du dépôt.",
+                )
+            return
+
+        pending_head = pending.get("head_sha")
+        synced = state.get("synced_sha")
+        if not isinstance(pending_head, str) or synced != pending_head:
+            await self._reply(
+                update,
+                "⚠️ La stack de test n'est pas alignée sur les changements en "
+                "attente. Faites /changes puis Synchroniser la stack de test.",
+            )
+            return
+        if report.head_sha != pending_head:
+            await self._reply(
+                update,
+                "⚠️ Les changements ont évolué depuis la synchronisation. "
+                "Faites /changes puis Synchroniser la stack de test.",
+            )
+            return
+
+        api_touched = bool(pending.get("api"))
+        ui_touched = bool(pending.get("ui"))
+        if not api_touched and not ui_touched:
+            await asyncio.to_thread(
+                clear_pending_change, self.settings, head_sha=pending_head
+            )
+            await self._reply(
+                update,
+                "Changements sans impact API/UI (documentation/configuration) : "
+                "aucun test fonctionnel nécessaire.",
+            )
+            return
+
+        scope = (
+            SCOPE_ALL
+            if api_touched and ui_touched
+            else (SCOPE_API if api_touched else SCOPE_UI)
+        )
+        labels = []
+        if api_touched:
+            labels.append("API")
+        if ui_touched:
+            labels.append("UI")
+        base = pending.get("base_sha")
+        base_short = base[:10] if isinstance(base, str) and base else "aucune"
+        instruction = (
+            f"Test des changements {base_short} → {pending_head[:10]} "
+            f"({' + '.join(labels)})"
+        )
+        try:
+            manager = await asyncio.to_thread(self.managers.get)
+            mission = await asyncio.to_thread(
+                manager.create_mission, instruction, scope=scope
+            )
+        except Exception:
+            await self._reply(
+                update, "⚠️ Impossible de créer la mission. Consultez les logs locaux."
+            )
+            return
+        if mission.requires_approval:
+            await self._execute_created_mission(update, mission)
+            return
+
+        await self._reply(
+            update,
+            _waiting_text(
+                mission.id, "créée", office_url=self.settings.office_url
+            ),
+        )
+        mission, duration_s = await self._run_mission_with_feedback(
+            update, mission.id
+        )
+        cleared = False
+        if mission.status == MissionStatus.COMPLETED:
+            cleared = await asyncio.to_thread(
+                clear_pending_change, self.settings, head_sha=pending_head
+            )
+        result_text = _mission_result_text(mission, duration_s=duration_s)
+        if cleared:
+            result_text += "\n✅ Changements marqués comme testés."
+        await self._reply(update, result_text)
+
+    async def _testreport(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        if not self._user_is_allowed(update):
+            return
+        mission_id = _first_argument(context)
+        try:
+            text = await asyncio.to_thread(self._report_text, mission_id)
+        except ValueError as exc:
+            await self._reply(update, f"⚠️ {exc}")
+            return
+        await self._reply(update, text)
+
+    def _report_text(self, mission_id: str) -> str:
+        reports_dir = Path(self.settings.reports_dir).resolve()
+        if mission_id:
+            safe_id = validate_mission_id(mission_id)
+            path = ensure_within(reports_dir, reports_dir / f"{safe_id}.md")
+        else:
+            candidates = (
+                sorted(
+                    (
+                        candidate
+                        for candidate in reports_dir.glob("*.md")
+                        if candidate.is_file()
+                    ),
+                    key=lambda candidate: candidate.stat().st_mtime,
+                    reverse=True,
+                )
+                if reports_dir.is_dir()
+                else []
+            )
+            if not candidates:
+                raise ValueError("Aucun rapport disponible.")
+            path = candidates[0]
+        if not path.is_file():
+            raise ValueError(f"Rapport introuvable : {mission_id}")
+        return path.read_text(encoding="utf-8")
 
     async def _changes(
         self,
@@ -511,6 +742,7 @@ class TelegramGateway:
         if len(parts) != 3 or parts[0] != "change" or parts[1] not in {
             "sync",
             "ignore",
+            "diff",
         }:
             await self._reply(update, "Action de changement invalide.")
             return
@@ -527,10 +759,28 @@ class TelegramGateway:
                 "Relancez /changes.",
             )
             return
+        if action == "diff":
+            await self._send_full_diff(update, report)
+            return
         if action == "ignore":
             await self._ignore_changes(update, report)
             return
         await self._sync_stack(update, report)
+
+    async def _send_full_diff(
+        self, update: Update, report: ChangeReport
+    ) -> None:
+        if not report.diff.strip():
+            await self._reply(
+                update, "Aucun diff textuel disponible pour ces changements."
+            )
+            return
+        base = report.base_sha[:10] if report.base_sha else "aucune"
+        await self._reply(
+            update,
+            f"📄 Diff complet ({base} → {report.head_sha[:10]})\n\n"
+            f"{report.diff.strip()}",
+        )
 
     async def _ignore_changes(
         self, update: Update, report: ChangeReport
@@ -592,8 +842,8 @@ class TelegramGateway:
                 f"({result.duration_s:.0f} s).\n"
                 f"Référence enregistrée : SHA {fresh.head_sha[:10]} + "
                 "snapshot OpenAPI.\n"
-                "Vous pouvez lancer une mission (texte libre ou /approve) "
-                "ou /changes.",
+                "Utilisez /testchange pour tester les changements, ou une "
+                "commande /test… ciblée, ou /changes.",
             )
 
     async def _unknown_command(
@@ -835,23 +1085,14 @@ def _mission_result_text(
     return "\n".join(lines)
 
 
-def _is_change_request(text: str) -> bool:
-    normalized = text.lower().strip().rstrip("?!. ")
-    if normalized in BARE_CHANGE_INTENTS:
-        return True
-    return any(keyword in normalized for keyword in CHANGE_REQUEST_KEYWORDS)
-
-
-def _bare_command_suggestion(text: str) -> str | None:
-    """Suggère une commande quand un mot seul ressemble à un nom de commande."""
-
-    normalized = text.strip().lower().rstrip("?!. ")
-    if not normalized or " " in normalized or normalized.startswith("/"):
-        return None
-    matches = get_close_matches(normalized, KNOWN_COMMANDS, n=1, cutoff=0.8)
-    if not matches:
-        return None
-    return matches[0]
+def _diff_excerpt(diff: str, limit: int = MAX_PREVIEW_DIFF_CHARS) -> str:
+    text = diff.rstrip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if "\n" in cut:
+        cut = cut.rsplit("\n", 1)[0]
+    return cut.rstrip() + "\n…"
 
 
 def _stack_status_line(state: dict, report: ChangeReport) -> str:
@@ -866,48 +1107,108 @@ def _stack_status_line(state: dict, report: ChangeReport) -> str:
     )
 
 
+def _clean_analysis_text(text: str, limit: int = 500) -> str:
+    """Nettoie le Markdown LLM et l'aère en puces pour Telegram."""
+    cleaned = text.replace("```", " ").replace("`", "")
+    cleaned = cleaned.replace("**", "").replace("__", "")
+    cleaned = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", cleaned)
+    cleaned = re.sub(r"\s+[\*\-]\s+(?=\S)", "\n• ", cleaned)
+    lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = " ".join(raw_line.split()).strip()
+        if not line:
+            continue
+        if not line.startswith("• "):
+            line = f"• {line}"
+        lines.append(line)
+    result = "\n".join(lines)
+    if len(result) > limit:
+        cut = result[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+        result = f"{cut}…"
+    return result
+
+
 def _change_preview_text(
     report: ChangeReport, plan: ChangePlan, state: dict
 ) -> str:
     base = report.base_sha[:10] if report.base_sha else "aucune"
+    recommendation = RECOMMENDATION_LABELS.get(
+        plan.recommendation, plan.recommendation
+    )
     lines = [
         "🔍 Détecteur de changements — aperçu",
-        f"Référence comparée : {base} → {report.head_sha[:10]} "
-        f"({report.head_ref})",
-        f"Commits : {len(report.commits)} · fichiers : {len(report.files)}",
-        "Recommandation : "
-        f"{RECOMMENDATION_LABELS.get(plan.recommendation, plan.recommendation)}",
+        "",
+        f"📌 Référence comparée : {base} → {report.head_sha[:10]}",
+        f"🌿 Branche : {report.head_ref}",
+        f"📦 Commits : {len(report.commits)} · Fichiers : {len(report.files)}",
     ]
+    if report.commits:
+        lines.append("")
+        lines.append("📝 Commits :")
+        for commit in report.commits[:5]:
+            lines.append(f"• {commit}")
+        if len(report.commits) > 5:
+            lines.append(f"• … et {len(report.commits) - 5} autre(s)")
+    lines.append("")
+    if report.files:
+        lines.append(f"📄 Fichiers modifiés ({len(report.files)}) :")
+        for change in report.files[:MAX_PREVIEW_FILES]:
+            lines.append(f"• {change.status} [{change.zone}] {change.path}")
+        if len(report.files) > MAX_PREVIEW_FILES:
+            lines.append(
+                f"• … et {len(report.files) - MAX_PREVIEW_FILES} autre(s)"
+            )
+    else:
+        lines.append("📄 Fichiers modifiés : aucun")
+    lines.extend(["", f"🧭 Recommandation : {recommendation}"])
     openapi = report.openapi
     if openapi.compared:
         lines.append(
-            f"OpenAPI : +{len(openapi.added)} ~{len(openapi.changed)} "
+            f"\n🔌 OpenAPI : +{len(openapi.added)} ~{len(openapi.changed)} "
             f"-{len(openapi.removed)}"
         )
-        for operation in openapi.added[:5]:
-            lines.append(f"  + {operation}")
-        for operation in openapi.changed[:5]:
-            lines.append(f"  ~ {operation}")
-        for operation in openapi.removed[:5]:
-            lines.append(f"  - {operation}")
+        operations = (
+            [f"• + {operation}" for operation in openapi.added[:5]]
+            + [f"• ~ {operation}" for operation in openapi.changed[:5]]
+            + [f"• - {operation}" for operation in openapi.removed[:5]]
+        )
+        if operations:
+            lines.extend(operations)
     elif openapi.note:
-        lines.append(f"OpenAPI : {openapi.note}")
+        lines.append(f"\n🔌 OpenAPI : {openapi.note}")
 
+    if report.diff.strip():
+        lines.extend(
+            [
+                "",
+                "💻 Extrait du code modifié :",
+                _diff_excerpt(report.diff),
+            ]
+        )
+
+    lines.append("")
     if plan.proposed_tasks:
-        lines.append("Plan proposé :")
-        for task in plan.proposed_tasks[:8]:
-            lines.append(f"• {task.agent} — {task.title}")
+        lines.append("🧪 Plan proposé :")
+        lines.extend(
+            f"• {task.agent} — {task.title}"
+            for task in plan.proposed_tasks[:8]
+        )
     else:
-        lines.append("Plan proposé : aucun test fonctionnel.")
+        lines.append("🧪 Plan proposé : aucun test fonctionnel.")
     if plan.llm_analysis:
-        analysis = " ".join(plan.llm_analysis.split())
-        lines.append(f"Analyse : {analysis[:400]}")
-    for warning in report.warnings + plan.warnings:
-        lines.append(f"⚠️ {warning}")
-    lines.append(_stack_status_line(state, report))
+        analysis = _clean_analysis_text(plan.llm_analysis)
+        if analysis:
+            lines.extend(["", "💡 Analyse :", analysis])
+    warnings = report.warnings + plan.warnings
+    if warnings:
+        lines.append("")
+        lines.extend(f"⚠️ {warning}" for warning in warnings)
+    lines.append("")
+    lines.append(f"🖥️ {_stack_status_line(state, report)}")
     if plan.recommendation != RECOMMENDATION_NO_CHANGES:
+        lines.append("")
         lines.append(
-            "Aucune action tant que vous ne choisissez pas ci-dessous."
+            "ℹ️ Aucune action tant que vous ne choisissez pas ci-dessous."
         )
     return "\n".join(lines)
 
@@ -921,20 +1222,31 @@ def _change_keyboard(
     if not has_changes and stack_up_to_date:
         return None
     short = report.head_sha[:12]
-    buttons = [
-        InlineKeyboardButton(
-            "🔄 Synchroniser la stack de test",
-            callback_data=f"change:sync:{short}",
-        )
+    rows = [
+        [
+            InlineKeyboardButton(
+                "🔄 Synchroniser la stack de test",
+                callback_data=f"change:sync:{short}",
+            )
+        ]
     ]
     if has_changes:
-        buttons.append(
+        rows[0].append(
             InlineKeyboardButton(
                 "⏭️ Ignorer pour l'instant",
                 callback_data=f"change:ignore:{short}",
             )
         )
-    return InlineKeyboardMarkup([buttons])
+    if report.diff.strip():
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "📄 Voir le diff complet",
+                    callback_data=f"change:diff:{short}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(rows)
 
 
 def main() -> int:

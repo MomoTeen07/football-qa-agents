@@ -76,12 +76,16 @@ class FakeManager:
     def __init__(self, mission: Mission | None = None) -> None:
         self.mission = mission
         self.created: list[str] = []
+        self.scopes: list[str | None] = []
         self.runs: list[tuple[str, bool]] = []
         self.cancelled: list[str] = []
         self.closed = False
 
-    def create_mission(self, instruction: str) -> Mission:
+    def create_mission(
+        self, instruction: str, *, scope: str | None = None
+    ) -> Mission:
         self.created.append(instruction)
+        self.scopes.append(scope)
         assert self.mission is not None
         return self.mission
 
@@ -223,17 +227,33 @@ async def test_empty_message_does_not_create_a_mission(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_free_text_creates_then_runs_exactly_one_mission(
+async def test_free_text_is_disabled_and_creates_no_mission(
     tmp_path: Path,
 ) -> None:
-    mission = Mission(instruction="Analyse l'application et propose un plan.")
-    manager = FakeManager(mission)
+    manager = FakeManager(Mission(instruction="Analyse l'application."))
     gateway = make_gateway(tmp_path, manager)
-    update = FakeUpdate(text=mission.instruction)
+    update = FakeUpdate(text="Analyse l'application et propose un plan.")
 
     await gateway._free_text(update, None)  # type: ignore[arg-type]
 
+    assert manager.created == []
+    assert manager.runs == []
+    assert update.effective_message.replies == [
+        gateway_module.FREE_TEXT_DISABLED_TEXT
+    ]
+
+
+@pytest.mark.asyncio
+async def test_testapi_runs_the_api_scope_exactly_once(tmp_path: Path) -> None:
+    mission = Mission(instruction="Test API de l'application (/testapi)")
+    manager = FakeManager(mission)
+    gateway = make_gateway(tmp_path, manager)
+    update = FakeUpdate()
+
+    await gateway._testapi(update, None)  # type: ignore[arg-type]
+
     assert manager.created == [mission.instruction]
+    assert manager.scopes == ["api"]
     assert manager.runs == [(mission.id, False)]
     replies = update.effective_message.replies
     assert len(replies) == 2
@@ -245,14 +265,12 @@ async def test_free_text_creates_then_runs_exactly_one_mission(
 
 
 @pytest.mark.asyncio
-async def test_free_text_reply_contains_the_office_link(
-    tmp_path: Path,
-) -> None:
-    mission = Mission(instruction="Analyse l'application et propose un plan.")
+async def test_testapi_reply_contains_the_office_link(tmp_path: Path) -> None:
+    mission = Mission(instruction="Test API de l'application (/testapi)")
     gateway = make_gateway(tmp_path, FakeManager(mission))
-    update = FakeUpdate(text=mission.instruction)
+    update = FakeUpdate()
 
-    await gateway._free_text(update, None)  # type: ignore[arg-type]
+    await gateway._testapi(update, None)  # type: ignore[arg-type]
 
     waiting = update.effective_message.replies[0]
     assert f"http://127.0.0.1:5180/?mission_id={mission.id}" in waiting
@@ -260,18 +278,19 @@ async def test_free_text_reply_contains_the_office_link(
 
 
 @pytest.mark.asyncio
-async def test_approval_reply_contains_the_office_link(
+async def test_testdevops_approval_reply_contains_the_office_link(
     tmp_path: Path,
 ) -> None:
     mission = Mission(
-        instruction="Lance un test de sécurité intrusif sur l'API.",
+        instruction="Préparation DevOps (/testdevops)",
+        scope="devops",
         requires_approval=True,
-        approval_reason="test de sécurité intrusif",
+        approval_reason="publication d'une branche et d'une pull request",
     )
     gateway = make_gateway(tmp_path, FakeManager(mission))
-    update = FakeUpdate(text=mission.instruction)
 
-    await gateway._free_text(update, None)  # type: ignore[arg-type]
+    update = FakeUpdate()
+    await gateway._testdevops(update, None)  # type: ignore[arg-type]
 
     reply = update.effective_message.replies[-1]
     assert f"http://127.0.0.1:5180/?mission_id={mission.id}" in reply
@@ -279,21 +298,23 @@ async def test_approval_reply_contains_the_office_link(
 
 
 @pytest.mark.asyncio
-async def test_free_text_requiring_approval_is_not_executed(
+async def test_testdevops_requiring_approval_is_not_executed(
     tmp_path: Path,
 ) -> None:
     mission = Mission(
-        instruction="Lance un test de sécurité intrusif sur l'API.",
+        instruction="Préparation DevOps (/testdevops)",
+        scope="devops",
         requires_approval=True,
-        approval_reason="test de sécurité intrusif",
+        approval_reason="publication d'une branche et d'une pull request",
     )
     manager = FakeManager(mission)
     gateway = make_gateway(tmp_path, manager)
-    update = FakeUpdate(text=mission.instruction)
+    update = FakeUpdate()
 
-    await gateway._free_text(update, None)  # type: ignore[arg-type]
+    await gateway._testdevops(update, None)  # type: ignore[arg-type]
 
     assert manager.created == [mission.instruction]
+    assert manager.scopes == ["devops"]
     assert manager.runs == []
     reply = update.effective_message.replies[-1]
     assert mission.id in reply
@@ -330,15 +351,16 @@ async def test_waiting_message_is_not_sent_when_approval_is_required(
     tmp_path: Path,
 ) -> None:
     mission = Mission(
-        instruction="Lance un test de sécurité intrusif sur l'API.",
+        instruction="Préparation DevOps (/testdevops)",
+        scope="devops",
         requires_approval=True,
-        approval_reason="test de sécurité intrusif",
+        approval_reason="publication d'une branche et d'une pull request",
     )
     manager = FakeManager(mission)
     gateway = make_gateway(tmp_path, manager)
-    update = FakeUpdate(text=mission.instruction)
+    update = FakeUpdate()
 
-    await gateway._free_text(update, None)  # type: ignore[arg-type]
+    await gateway._testdevops(update, None)  # type: ignore[arg-type]
 
     assert len(update.effective_message.replies) == 1
     assert "Exécution en cours" not in update.effective_message.replies[0]
@@ -375,7 +397,7 @@ async def test_typing_indicator_failure_does_not_break_the_mission(
     update = FakeUpdateWithChat(text=mission.instruction)
     update.bot = BrokenBot()  # type: ignore[assignment]
 
-    await gateway._free_text(update, None)  # type: ignore[arg-type]
+    await gateway._testapi(update, None)  # type: ignore[arg-type]
 
     assert manager.runs == [(mission.id, False)]
     assert "Statut : completed" in update.effective_message.replies[-1]

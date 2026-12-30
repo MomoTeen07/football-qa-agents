@@ -7,6 +7,7 @@ import pytest
 from app.config import Settings
 from app.domain.models import MissionStatus, TaskStatus
 from app.orchestrator.manager import Manager
+from app.orchestrator.planner import build_plan
 
 
 @pytest.fixture()
@@ -92,3 +93,56 @@ def test_mission_events_are_real_and_ordered(manager: Manager) -> None:
     assert "task_completed" in event_types
     assert "report_ready" in event_types
     assert event_types[-1] == "mission_completed"
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_agents", "forbidden_agents"),
+    [
+        ("analyst", {"qa_analyst", "qa_reporter"}, {"test_designer", "api_tester"}),
+        ("design", {"qa_analyst", "test_designer", "qa_reporter"}, {"api_tester"}),
+        (
+            "api",
+            {"qa_analyst", "test_designer", "api_tester", "api_automation", "qa_reporter"},
+            {"ui_automation"},
+        ),
+        (
+            "ui",
+            {"qa_analyst", "test_designer", "ui_automation", "qa_reporter"},
+            {"api_tester"},
+        ),
+        (
+            "all",
+            {
+                "qa_analyst",
+                "test_designer",
+                "api_tester",
+                "api_automation",
+                "ui_automation",
+                "qa_reporter",
+            },
+            {"devops"},
+        ),
+        (
+            "devops",
+            {"qa_analyst", "test_designer", "devops", "qa_reporter"},
+            {"api_tester", "ui_automation"},
+        ),
+    ],
+)
+def test_explicit_scope_builds_the_expected_plan(
+    scope: str, expected_agents: set[str], forbidden_agents: set[str]
+) -> None:
+    agents = {item["agent"] for item in build_plan("commande explicite", scope=scope)}
+    assert expected_agents <= agents
+    assert agents.isdisjoint(forbidden_agents)
+
+
+def test_manager_persists_scope_and_forces_devops_approval(manager: Manager) -> None:
+    api_mission = manager.create_mission("Test API (/testapi)", scope="api")
+    assert api_mission.scope == "api"
+    assert manager.get_mission(api_mission.id).scope == "api"
+
+    devops = manager.create_mission("Préparation DevOps (/testdevops)", scope="devops")
+    assert devops.scope == "devops"
+    assert devops.requires_approval is True
+    assert "branche" in (devops.approval_reason or "")

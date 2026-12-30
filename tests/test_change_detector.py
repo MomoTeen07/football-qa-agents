@@ -11,6 +11,7 @@ from app.tools.change_detector import (
     ChangeDetector,
     acknowledge_changes,
     classify_path,
+    clear_pending_change,
     diff_openapi,
     load_state,
     parse_name_status,
@@ -379,3 +380,77 @@ def test_fetch_detects_remote_branch_commit(tmp_path: Path) -> None:
     assert report.base_sha == first
     assert report.baseline_kind == "previous_commit"
     assert any(change.path == "backend/app/a.py" for change in report.files)
+
+
+def test_detects_diff_text_and_records_pending_change_for_testchange(
+    tmp_path: Path,
+) -> None:
+    repo = init_repo(tmp_path)
+    first = commit(repo, {"backend/app/api/a.py": "v1\n"}, "init")
+    second = commit(
+        repo,
+        {
+            "backend/app/api/a.py": "v2\nextra = True\n",
+            "frontend/src/App.jsx": "render v2",
+        },
+        "feat: tri",
+    )
+    settings = make_settings(tmp_path, repo)
+    detector = ChangeDetector(settings, openapi_fetcher=lambda: SPEC_V1)
+
+    report = detector.detect(fetch=False)
+
+    assert report.base_sha == first
+    assert report.head_sha == second
+    assert "diff --git a/backend/app/api/a.py" in report.diff
+    assert "+extra = True" in report.diff
+    assert report.to_dict(include_diff=True)["diff"] == report.diff
+
+    record_baseline(settings, report, synced=True)
+    state = load_state(settings)
+    pending = state["pending_change"]
+    assert pending["base_sha"] == first
+    assert pending["head_sha"] == second
+    assert pending["api"] is True
+    assert pending["ui"] is True
+    assert pending["zones"] == ["api", "ui"]
+
+    assert clear_pending_change(settings, head_sha=second) is True
+    assert "pending_change" not in load_state(settings)
+    assert clear_pending_change(settings, head_sha=second) is False
+
+
+def test_acknowledge_changes_clears_pending_change(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path)
+    commit(repo, {"backend/app/api/a.py": "v1"}, "init")
+    second = commit(repo, {"backend/app/api/a.py": "v2"}, "feat")
+    settings = make_settings(tmp_path, repo)
+    detector = ChangeDetector(settings, openapi_fetcher=lambda: SPEC_V1)
+
+    report = detector.detect(fetch=False)
+    record_baseline(settings, report, synced=True)
+    assert "pending_change" in load_state(settings)
+
+    third = commit(repo, {"docs/NOTES.md": "notes"}, "docs")
+    report2 = detector.detect(fetch=False)
+    acknowledge_changes(settings, report2)
+    state = load_state(settings)
+    assert state["last_sha"] == third
+    assert state["synced_sha"] == second
+    assert "pending_change" not in state
+
+
+def test_docs_only_pending_change_sets_no_api_or_ui_flag(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path)
+    commit(repo, {"docs/README.md": "v1"}, "init")
+    commit(repo, {"docs/README.md": "v2"}, "docs")
+    settings = make_settings(tmp_path, repo)
+
+    report = ChangeDetector(
+        settings, openapi_fetcher=lambda: SPEC_V1
+    ).detect(fetch=False)
+    record_baseline(settings, report, synced=True)
+
+    pending = load_state(settings)["pending_change"]
+    assert pending["api"] is False
+    assert pending["ui"] is False

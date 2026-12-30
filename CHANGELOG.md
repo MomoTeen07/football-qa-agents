@@ -24,6 +24,44 @@ retard. En cas de doute, mettre à jour les trois.
 
 ---
 
+## [0.11.0] - 2026-12-30 - Commandes Telegram explicites et test des changements
+
+### Ajouté
+
+- **Commandes explicites par agent** (le texte libre est désactivé) :
+  `/testanalyst`, `/testdesign`, `/testapi` (API Tester + API Automation),
+  `/testui`, `/testdevops`, `/testall`, `/testreport [mission_id]`.
+  Les commandes de test s'exécutent directement sur la stack isolée ; seul
+  `/testdevops` exige `/approve`.
+- **Périmètre de mission explicite** (`scope`) stocké en SQLite et transmis au
+  planificateur : `analyst`, `design`, `api`, `ui`, `devops`, `all`.
+- **`/testchange`** : après `/changes` → bouton **Synchroniser**, teste
+  uniquement les changements détectés (API, UI ou les deux), refuse si la stack
+  n'est pas alignée, puis marque les changements comme testés.
+- **Aperçu `/changes` enrichi** : commits, liste des fichiers modifiés avec
+  statut et zone, extrait du diff Git, et bouton **📄 Voir le diff complet**
+  (`change:diff:<sha>`).
+- **Plage de changements en attente** dans `workspace/change_state.json`
+  (`pending_change`) enregistrée par la synchronisation, pour que
+  `/testchange` sache quoi tester malgré l'avancement de `last_sha`.
+- **Alias `/change`** pour `/changes`.
+
+### Modifié
+
+- Texte libre Telegram : toute phrase hors commande reçoit un refus explicite et
+  ne crée aucune mission.
+- `ChangeDetector` capture le diff Git complet (expurgé des secrets, tronqué à
+  20 000 caractères).
+- Les références `/test…` du planificateur sont déterministes par périmètre,
+  sans dépendre des mots-clés de l'instruction.
+
+### Vérifié
+
+- `ruff check .` : aucune erreur.
+- Suite complète : **233 passed**, hors ligne, sans clé.
+
+---
+
 ## [0.10.0] - 2026-12-24 - Détecteur de changements (POC)
 
 ### Ajouté

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from telegram import InlineKeyboardMarkup
 from telegram.ext import CallbackQueryHandler, CommandHandler
 
 from app.config import Settings
-from app.telegram.gateway import TelegramGateway
+from app.domain.models import Mission, MissionStatus
+from app.telegram.gateway import TelegramGateway, _clean_analysis_text
 from app.tools.change_detector import (
     ChangeDetectionError,
     ChangeReport,
@@ -93,6 +95,7 @@ def make_report(
     files: list[FileChange] | None = None,
     openapi: OpenApiChanges | None = None,
     spec: dict | None = None,
+    diff: str = "",
 ) -> ChangeReport:
     return ChangeReport(
         repo_dir="C:/Football",
@@ -104,6 +107,7 @@ def make_report(
         files=files or [],
         openapi=openapi or OpenApiChanges(compared=True),
         openapi_spec=spec,
+        diff=diff,
     )
 
 
@@ -143,6 +147,11 @@ def change_report() -> ChangeReport:
             compared=True, added=["GET /api/football/scorers?type=assists"]
         ),
         spec=SPEC,
+        diff=(
+            "diff --git a/backend/app/api/football.py b/backend/app/api/football.py\n"
+            "- sort = goals\n"
+            "+ sort = goals | assists\n"
+        ),
     )
 
 
@@ -165,12 +174,19 @@ async def test_changes_command_shows_preview_and_buttons_without_state(
     assert "ui_automation" in text
     assert "GET /api/football/scorers?type=assists" in text
     assert "Stack de test : inconnue" in text
+    assert "backend/app/api/football.py" in text
+    assert "💻 Extrait du code modifié :" in text
+    assert "+ sort = goals | assists" in text
     markup = update.effective_message.markups[-1]
     assert isinstance(markup, InlineKeyboardMarkup)
     buttons = markup.inline_keyboard[0]
     assert [button.callback_data for button in buttons] == [
         f"change:sync:{HEAD[:12]}",
         f"change:ignore:{HEAD[:12]}",
+    ]
+    diff_buttons = markup.inline_keyboard[1]
+    assert [button.callback_data for button in diff_buttons] == [
+        f"change:diff:{HEAD[:12]}"
     ]
     assert not (settings.workspace_dir / "change_state.json").exists()
     assert detector.fetches == [True]
@@ -240,7 +256,7 @@ async def test_changes_command_reports_detection_error(
 
 
 @pytest.mark.asyncio
-async def test_free_text_change_keyword_routes_to_preview_not_mission(
+async def test_free_text_change_keyword_is_disabled(
     tmp_path: Path,
 ) -> None:
     detector = FakeDetector(change_report())
@@ -250,13 +266,15 @@ async def test_free_text_change_keyword_routes_to_preview_not_mission(
     await gateway._free_text(update, None)  # type: ignore[arg-type]
 
     replies = update.effective_message.replies
-    assert replies[0] == "⏳ Analyse des changements en cours…"
-    assert "Détecteur de changements — aperçu" in replies[-1]
-    assert update.effective_message.markups[-1] is not None
+    assert replies == [
+        "Texte libre désactivé. Utilisez une commande explicite de /help "
+        "(ex. /changes, /testchange, /testapi, /testall)."
+    ]
+    assert detector.calls == 0
 
 
 @pytest.mark.asyncio
-async def test_bare_word_change_is_accepted_as_preview_with_loading(
+async def test_bare_word_change_is_disabled(
     tmp_path: Path,
 ) -> None:
     detector = FakeDetector(change_report())
@@ -265,10 +283,8 @@ async def test_bare_word_change_is_accepted_as_preview_with_loading(
 
     await gateway._free_text(update, None)  # type: ignore[arg-type]
 
-    replies = update.effective_message.replies
-    assert replies[0] == "⏳ Analyse des changements en cours…"
-    assert "Détecteur de changements — aperçu" in replies[-1]
-    assert update.effective_message.markups[-1] is not None
+    assert "Texte libre désactivé" in update.effective_message.replies[-1]
+    assert detector.calls == 0
 
 
 @pytest.mark.asyncio
@@ -277,13 +293,13 @@ async def test_unknown_command_suggests_the_closest_command(
 ) -> None:
     detector = FakeDetector(change_report())
     gateway, _, _ = make_gateway(tmp_path, detector)
-    update = FakeUpdate(text="/change")
+    update = FakeUpdate(text="/changez")
 
     await gateway._unknown_command(update, None)  # type: ignore[arg-type]
 
     reply = update.effective_message.replies[-1]
-    assert "Commande inconnue : /change" in reply
-    assert "Vouliez-vous dire /changes ?" in reply
+    assert "Commande inconnue : /changez" in reply
+    assert "Vouliez-vous dire /change ?" in reply or "Vouliez-vous dire /changes ?" in reply
     assert detector.calls == 0
 
 
@@ -304,7 +320,7 @@ async def test_unknown_command_without_match_returns_generic_help(
 
 
 @pytest.mark.asyncio
-async def test_bare_command_name_without_slash_gets_a_hint(
+async def test_bare_command_name_without_slash_is_disabled(
     tmp_path: Path,
 ) -> None:
     detector = FakeDetector(change_report())
@@ -314,7 +330,7 @@ async def test_bare_command_name_without_slash_gets_a_hint(
     await gateway._free_text(update, None)  # type: ignore[arg-type]
 
     reply = update.effective_message.replies[-1]
-    assert "Commande incomplète : tapez `/help`" in reply
+    assert "Texte libre désactivé" in reply
     assert detector.calls == 0
 
 
@@ -341,6 +357,11 @@ async def test_callback_sync_rebuilds_records_state_and_confirms(
     assert state["synced_sha"] == HEAD
     assert state["synced_at"]
     assert state["openapi"] == SPEC
+    pending = state["pending_change"]
+    assert pending["base_sha"] == "a" * 40
+    assert pending["head_sha"] == HEAD
+    assert pending["api"] is True
+    assert pending["ui"] is True
 
 
 @pytest.mark.asyncio
@@ -446,4 +467,221 @@ def test_application_registers_changes_command_and_callback_handler(
         for command in handler.commands
     }
     assert "changes" in commands
+    for expected in (
+        "change",
+        "testchange",
+        "testanalyst",
+        "testdesign",
+        "testapi",
+        "testui",
+        "testdevops",
+        "testall",
+        "testreport",
+    ):
+        assert expected in commands
     assert any(isinstance(handler, CallbackQueryHandler) for handler in handlers)
+
+
+def test_clean_analysis_text_removes_markdown_and_adds_bullets() -> None:
+    raw = (
+        "Voici l'analyse : * **Fonctionnalité modifiée** : renommage du "
+        "projet dans `docker-compose.yml`. * **Risque** : configuration."
+    )
+    cleaned = _clean_analysis_text(raw)
+    assert "**" not in cleaned and "`" not in cleaned
+    assert cleaned.splitlines() == [
+        "• Voici l'analyse :",
+        "• Fonctionnalité modifiée : renommage du projet dans docker-compose.yml.",
+        "• Risque : configuration.",
+    ]
+
+
+def test_clean_analysis_text_truncates_on_word_boundary() -> None:
+    cleaned = _clean_analysis_text("mot " * 200, limit=50)
+    assert cleaned.endswith("…")
+    assert len(cleaned) <= 51
+    assert "mo…" not in cleaned
+
+
+class FakeMissionManager:
+    def __init__(self, *, requires_approval: bool = False) -> None:
+        self.requires_approval = requires_approval
+        self.created: list[str] = []
+        self.scopes: list[str | None] = []
+        self.runs: list[tuple[str, bool]] = []
+        self.mission: Mission | None = None
+
+    def create_mission(
+        self, instruction: str, *, scope: str | None = None
+    ) -> Mission:
+        self.created.append(instruction)
+        self.scopes.append(scope)
+        self.mission = Mission(
+            instruction=instruction,
+            scope=scope,
+            requires_approval=self.requires_approval,
+        )
+        return self.mission
+
+    def run_mission(self, mission_id: str, *, approved: bool = False) -> Mission:
+        self.runs.append((mission_id, approved))
+        assert self.mission is not None
+        self.mission.status = MissionStatus.COMPLETED
+        return self.mission
+
+    def close(self) -> None:
+        return None
+
+
+def make_gateway_with_manager(
+    tmp_path: Path,
+    detector: FakeDetector,
+    manager: FakeMissionManager,
+):
+    settings = make_settings(tmp_path)
+    gateway = TelegramGateway(
+        settings,
+        manager_factory=lambda: manager,  # type: ignore[arg-type]
+        change_detector_factory=lambda: detector,
+        sync_runner=lambda: SyncResult(True, 0.2, "ok"),
+    )
+    return gateway, settings
+
+
+@pytest.mark.asyncio
+async def test_callback_diff_sends_full_diff(tmp_path: Path) -> None:
+    detector = FakeDetector(change_report())
+    gateway, _, _ = make_gateway(tmp_path, detector)
+    update = FakeUpdate(data=f"change:diff:{HEAD[:12]}")
+
+    await gateway._change_callback(update, None)  # type: ignore[arg-type]
+
+    reply = update.effective_message.replies[-1]
+    assert "📄 Diff complet" in reply
+    assert "+ sort = goals | assists" in reply
+    assert detector.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_testchange_after_sync_runs_targeted_scope_and_clears_pending(
+    tmp_path: Path,
+) -> None:
+    detector = FakeDetector(change_report())
+    manager = FakeMissionManager()
+    gateway, settings = make_gateway_with_manager(tmp_path, detector, manager)
+
+    await gateway._change_callback(
+        FakeUpdate(data=f"change:sync:{HEAD[:12]}"), None  # type: ignore[arg-type]
+    )
+    assert "pending_change" in load_state(settings)
+
+    update = FakeUpdate()
+    await gateway._testchange(update, None)  # type: ignore[arg-type]
+
+    assert manager.scopes == ["all"]
+    assert "API + UI" in manager.created[0]
+    assert len(manager.runs) == 1
+    assert manager.runs[0][1] is False
+    assert "pending_change" not in load_state(settings)
+    assert "Changements marqués comme testés" in update.effective_message.replies[-1]
+
+
+@pytest.mark.asyncio
+async def test_testchange_api_only_uses_api_scope(tmp_path: Path) -> None:
+    report = make_report(
+        files=[FileChange("M", "backend/app/api/football.py", "api")],
+        openapi=OpenApiChanges(compared=True, changed=["GET /api/football/scorers"]),
+        spec=SPEC,
+        diff="diff --git a/backend/app/api/football.py b/backend/app/api/football.py",
+    )
+    settings = make_settings(tmp_path)
+    record_baseline(settings, report, synced=True)
+    manager = FakeMissionManager()
+    gateway = TelegramGateway(
+        settings,
+        manager_factory=lambda: manager,  # type: ignore[arg-type]
+        change_detector_factory=lambda: FakeDetector(report),
+        sync_runner=lambda: SyncResult(True, 0.1, "ok"),
+    )
+
+    await gateway._testchange(FakeUpdate(), None)  # type: ignore[arg-type]
+
+    assert manager.scopes == ["api"]
+    assert "API" in manager.created[0]
+    assert "UI" not in manager.created[0]
+
+
+@pytest.mark.asyncio
+async def test_testchange_without_pending_does_not_create_mission(
+    tmp_path: Path,
+) -> None:
+    detector = FakeDetector(change_report())
+    manager = FakeMissionManager()
+    gateway, _ = make_gateway_with_manager(tmp_path, detector, manager)
+
+    update = FakeUpdate()
+    await gateway._testchange(update, None)  # type: ignore[arg-type]
+
+    assert manager.created == []
+    assert "ne sont pas synchronisés" in update.effective_message.replies[-1]
+
+
+@pytest.mark.asyncio
+async def test_testchange_without_changes_reports_nothing_pending(
+    tmp_path: Path,
+) -> None:
+    detector = FakeDetector(make_report(files=[], openapi=OpenApiChanges(compared=True)))
+    manager = FakeMissionManager()
+    gateway, _ = make_gateway_with_manager(tmp_path, detector, manager)
+
+    update = FakeUpdate()
+    await gateway._testchange(update, None)  # type: ignore[arg-type]
+
+    assert manager.created == []
+    assert "Aucun changement en attente de test" in update.effective_message.replies[-1]
+
+
+@pytest.mark.asyncio
+async def test_testchange_docs_only_clears_pending_without_mission(
+    tmp_path: Path,
+) -> None:
+    report = make_report(
+        files=[FileChange("M", "docs/NOTES.md", "docs")],
+        openapi=OpenApiChanges(compared=True),
+    )
+    settings = make_settings(tmp_path)
+    record_baseline(settings, report, synced=True)
+    manager = FakeMissionManager()
+    gateway = TelegramGateway(
+        settings,
+        manager_factory=lambda: manager,  # type: ignore[arg-type]
+        change_detector_factory=lambda: FakeDetector(report),
+        sync_runner=lambda: SyncResult(True, 0.1, "ok"),
+    )
+
+    update = FakeUpdate()
+    await gateway._testchange(update, None)  # type: ignore[arg-type]
+
+    assert manager.created == []
+    assert "aucun test fonctionnel nécessaire" in update.effective_message.replies[-1]
+    assert "pending_change" not in load_state(settings)
+
+
+@pytest.mark.asyncio
+async def test_testreport_sends_latest_report_and_validates_id(
+    tmp_path: Path,
+) -> None:
+    detector = FakeDetector(change_report())
+    gateway, settings, _ = make_gateway(tmp_path, detector)
+    reports_dir = Path(settings.reports_dir)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    (reports_dir / "abc123.md").write_text("# Rapport test\nOK", encoding="utf-8")
+
+    update = FakeUpdate()
+    await gateway._testreport(update, None)  # type: ignore[arg-type]
+    assert "# Rapport test" in update.effective_message.replies[-1]
+
+    bad = FakeUpdate()
+    context = SimpleNamespace(args=["../secret"])
+    await gateway._testreport(bad, context)  # type: ignore[arg-type]
+    assert "Identifiant de mission invalide" in bad.effective_message.replies[-1]
