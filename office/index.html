@@ -45,7 +45,10 @@
       <section class="stage" id="stage" aria-label="Bureau virtuel isométrique">
         <div class="stage-bar">
           <span class="stage-pill">OPEN SPACE · 8 AGENTS</span>
-          <span class="stage-live" id="stage-live"><i aria-hidden="true"></i> EN DIRECT</span>
+          <span class="stage-actions">
+            <span class="stage-live" id="stage-live"><i aria-hidden="true"></i> EN DIRECT</span>
+            <button type="button" class="ghost-btn" id="fullscreen-btn" title="Plein écran">⛶ Plein écran</button>
+          </span>
         </div>
         <svg id="scene" viewBox="0 0 1040 760" preserveAspectRatio="xMidYMid slice" role="img"
              aria-label="Bureau isométrique pixel art des huit agents QA"></svg>
@@ -65,7 +68,7 @@
       <span class="legend-item" data-status="blocked"><i></i>Bloqué</span>
       <span class="legend-item" data-status="done"><i></i>Terminé</span>
       <span class="legend-spacer"></span>
-      <span class="legend-meta">Gemini free tier · 0 € · aucun scheduler</span>
+      <span class="legend-meta">Déterministe · 0 € · aucun scheduler</span>
     </footer>
   </div>
 

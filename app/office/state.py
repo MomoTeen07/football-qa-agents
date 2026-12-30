@@ -354,6 +354,7 @@ def build_office_state(
             "mission": {
                 "id": mission.id,
                 "instruction": mission.instruction,
+                "scope": mission.scope,
                 "status": mission.status.value,
                 "status_label": MISSION_STATUS_LABELS[mission.status],
                 "requires_approval": mission.requires_approval,

@@ -61,6 +61,7 @@ def main() -> int:
             port=args.port,
             static_dir=PROJECT_ROOT / "office",
             allure_root=settings.allure_results_dir,
+            reports_dir=settings.reports_dir,
             secrets=known_secrets(settings),
         )
     except (OSError, ValueError, FileNotFoundError) as exc:

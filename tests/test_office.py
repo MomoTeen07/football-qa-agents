@@ -255,12 +255,15 @@ def test_event_stream_reads_persisted_events_and_deduplicates(
 # Serveur HTTP local
 # ----------------------------------------------------------------------
 @pytest.fixture()
-def office_server(store: SqliteStore):
+def office_server(store: SqliteStore, tmp_path: Path):
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
     server = create_server(
         store,
         port=0,
         static_dir=PROJECT_ROOT / "office",
         allure_root=None,
+        reports_dir=reports_dir,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -318,6 +321,93 @@ def test_server_serves_frontend_and_apis(
     with pytest.raises(HTTPError) as error:
         http_get(f"{base}/assets/%2e%2e%2fapp%2fconfig.py")
     assert error.value.code == 404
+
+
+def test_server_serves_markdown_report_preview_and_page(
+    office_server, store: SqliteStore, tmp_path: Path
+) -> None:
+    server, base = office_server
+    mission = create_mission(store)
+    report = tmp_path / "reports" / f"{mission.id}.md"
+    report.write_text(
+        "# Rapport de mission\n\n"
+        "**Statut :** `completed`\n\n"
+        "| Source | Total |\n|---|---|\n| API | 12 |\n\n"
+        "- Premier point\n- Second point\n\n"
+        "<script>alert('x')</script>\n",
+        encoding="utf-8",
+    )
+
+    status, content_type, body = http_get(
+        f"{base}/api/report?mission_id={mission.id}"
+    )
+    assert status == 200
+    assert content_type.startswith("application/json")
+    payload = json.loads(body)
+    assert payload["mission_id"] == mission.id
+    html_body = payload["html"]
+    assert "<h1>Rapport de mission</h1>" in html_body
+    assert "<strong>Statut :</strong>" in html_body
+    assert "<td>12</td>" in html_body
+    assert "<li>Premier point</li>" in html_body
+    assert "<script>" not in html_body
+    assert "&lt;script&gt;" in html_body
+
+    status, content_type, page = http_get(f"{base}/report/{mission.id}")
+    assert status == 200
+    assert content_type.startswith("text/html")
+    assert "Rapport de mission" in page
+    assert f"/?mission_id={mission.id}" in page
+
+    with pytest.raises(HTTPError) as error:
+        http_get(f"{base}/api/report?mission_id=inconnue")
+    assert error.value.code == 404
+
+    with pytest.raises(HTTPError) as error:
+        http_get(f"{base}/report/bad%21id")
+    assert error.value.code == 400
+
+    server.secrets = ("SECRET-REPORT",)
+    report.write_text("Valeur sensible : SECRET-REPORT\n", encoding="utf-8")
+    _, _, redacted = http_get(f"{base}/api/report?mission_id={mission.id}")
+    assert "SECRET-REPORT" not in redacted
+    assert "[redacted]" in redacted
+
+
+def test_server_state_exposes_scope_and_pending_change(
+    office_server, store: SqliteStore
+) -> None:
+    _, base = office_server
+    mission = Mission(
+        instruction="Test des changements",
+        scope="api",
+        status=MissionStatus.COMPLETED,
+    )
+    store.create_mission(mission)
+    (store.path.parent / "change_state.json").write_text(
+        json.dumps(
+            {
+                "synced_sha": "b" * 40,
+                "pending_change": {
+                    "base_sha": "a" * 40,
+                    "head_sha": "b" * 40,
+                    "api": True,
+                    "ui": False,
+                    "zones": ["api"],
+                    "files": [{"path": "backend/app/api/football.py"}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _, _, body = http_get(f"{base}/api/state?mission_id={mission.id}")
+    payload = json.loads(body)
+    assert payload["mission"]["scope"] == "api"
+    pending = payload["pending_change"]
+    assert pending["head_sha"] == "b" * 40
+    assert pending["api"] is True
+    assert pending["files"] == ["backend/app/api/football.py"]
 
 
 def test_server_streams_a_real_snapshot_and_event(

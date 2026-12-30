@@ -1,8 +1,8 @@
 # PROJECT_CONTEXT — Football QA Agents
 
 Date du point de reprise : 30 décembre 2026  
-Dernière action terminée : **0.12.0 — lisibilité Telegram, progression et désactivation de Gemini** (30 décembre 2026). Les commandes sont déclarées auprès de Telegram (autocomplétion sur `/`), l'alias `/change` est supprimé. Les messages d'attente sont édités avec le temps écoulé et l'avancement (`étape 2/5 (40 %)`). Les diffs sont rendus en HTML monospace sans en-têtes Git, un message par fichier. **Gemini est désactivé** : QA Analyst, Test Designer, API Tester et le plan de changement sont déterministes, sans aucun appel LLM. Suite : **238 passed**, `ruff check .` sans erreur.  
-État global : **phases 1 à 9 terminées ; détecteur de changements (0.10.0), commandes explicites (0.11.0) et lisibilité Telegram (0.12.0) livrés**.
+Dernière action terminée : **0.13.0 — bureau virtuel enrichi et image live Telegram** (30 décembre 2026). Le bureau affiche le `scope`, l'étape en cours, le temps écoulé, les changements en attente, un aperçu HTML des rapports, des filtres de missions et un mode plein écran. Les rapports sont servis localement par `/report/<id>` et `/api/report`. Pendant les commandes `/test…`, Telegram reçoit une photo du bureau remplacée toutes les 2,5 s (capture Playwright locale, repli silencieux sur le texte). Le résultat Telegram ne transforme plus le chemin `.md` en lien externe et propose « Ouvrir le rapport ». Suite : **242 passed**, `ruff check .` sans erreur.  
+État global : **phases 1 à 9 terminées ; détecteur de changements (0.10.0), commandes explicites (0.11.0), lisibilité Telegram (0.12.0) et bureau enrichi (0.13.0) livrés**.
 > **Point de reprise — lire ceci en premier**
 >
 > - `main` contient les phases 1 à 8, y compris le **test réel du bot
@@ -11,7 +11,7 @@ Dernière action terminée : **0.12.0 — lisibilité Telegram, progression et d
 > - Puis :
 >   1. `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
 >   2. `.venv\Scripts\python.exe -m ruff check .` → attendu **All checks passed**
->   3. `.venv\Scripts\python.exe -m pytest` → attendu **`238 passed`**
+>   3. `.venv\Scripts\python.exe -m pytest` → attendu **`242 passed`**
 >   4. `.venv\Scripts\python.exe -m playwright install chromium`
 >   5. démarrer la stack `football-qa-test`, puis `.venv\Scripts\python.exe scripts\run_phase6_mission.py`
 >   6. POC détecteur de changements : `.venv\Scripts\python.exe scripts\detect_changes.py` (aucune exécution de test ; `--record` pour mémoriser après validation) ; côté Telegram : `/changes` puis bouton **Synchroniser la stack de test** ou **Ignorer pour l'instant**
@@ -118,7 +118,7 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
   installées.
 - `.env` complété : **clé Telegram disponible** (Gemini est désactivé et sa clé ignorée),
   `REAL_AGENTS_ENABLED=true`. Les valeurs ne sont jamais affichées.
-- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **238 passed**.
+- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **242 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l’exécution UI réelle fonctionne.
 - Dépôt Git initialisé sur la branche `main` (commit initial `2a3c929`) ;
@@ -142,7 +142,7 @@ on travaille.**
 | Stack de test Docker | opérationnelle | opérationnelle |
 | `.env` | clé Telegram présente | clé Telegram présente |
 | Python | 3.12 avec `.venv` existant | 3.12.10, `.venv` prêt |
-| Tests | 233 après `git pull` sur `main` | **238 passed** |
+| Tests | 233 après `git pull` sur `main` | **242 passed** |
 
 Conséquences :
 
@@ -172,7 +172,7 @@ git pull --ff-only origin main
 
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m ruff check .   # attendu : All checks passed
-.venv\Scripts\python.exe -m pytest          # attendu : 238 passed
+.venv\Scripts\python.exe -m pytest          # attendu : 242 passed
 .venv\Scripts\python.exe -m playwright install chromium
 ```
 

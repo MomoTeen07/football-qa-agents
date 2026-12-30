@@ -46,6 +46,9 @@ class Settings(BaseSettings):
 
     # Bureau virtuel local (phase 8) : lien renvoyé par le bot Telegram.
     office_url: str = "http://127.0.0.1:5180"
+    # Image live du bureau pendant les missions Telegram (100 % local).
+    office_live_image: bool = True
+    office_image_interval_seconds: float = 2.5
 
     # Agent 6 DevOps (phase 7) : la publication Git est strictement opt-in.
     devops_publish_enabled: bool = False

@@ -7,11 +7,12 @@
 ![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C?logo=langchain&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT-3DA639)
 
-> **Statut : 0.12.0 — fonctionnel et durci, utilisé en local.**
+> **Statut : 0.13.0 — fonctionnel et durci, utilisé en local.**
 > Les 9 phases de construction sont terminées ; le détecteur de changements
-> (0.10.0), les commandes Telegram explicites par agent (0.11.0) et la
+> (0.10.0), les commandes Telegram explicites par agent (0.11.0), la
 > lisibilité Telegram (0.12.0 : autocomplétion, progression, diff lisible,
-> Gemini désactivé) sont disponibles. Le système n'est pas déployé publiquement et
+> Gemini désactivé) et le bureau virtuel enrichi avec image live Telegram
+> (0.13.0) sont disponibles. Le système n'est pas déployé publiquement et
 > nécessite un environnement local (voir **Limites**).
 > Points ouverts : [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -54,7 +55,7 @@ Vue simplifiée : 7 agents spécialisés autour d'un manager. Le code de chaque 
 
 ## Ce qui est réellement vérifié
 
-- **238 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
+- **242 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
   sécurité, bureau virtuel, agents, détecteur de changements, commandes Telegram, cohérence documentaire. Ce chiffre ne décrit **pas** les
   tests générés pour l'application cible.
 - **CI** : `ruff check` puis `pytest` sur chaque pull request et sur `main`, Python 3.12,
@@ -67,7 +68,15 @@ Vue simplifiée : 7 agents spécialisés autour d'un manager. Le code de chaque 
 - **Preuves** : chaque mission écrit ses artefacts dans `workspace/missions/<id>/`, agrégés par
   le reporter en rapport Markdown, synthèse JSON et résultats Allure 2.
 - **Bureau virtuel 2D** : visualisation en lecture seule des agents, tâches et événements réels
-  ([`office/`](office/)), servie uniquement sur la boucle locale.
+  ([`office/`](office/)), servie uniquement sur la boucle locale. Il affiche le
+  périmètre et les changements en attente, l'étape et le temps écoulé, un
+  aperçu des rapports Markdown, un filtre des missions et un mode plein écran.
+  Pendant les commandes `/test…`, Telegram reçoit une **image live** du bureau
+  (rafraîchie toutes les 2,5 s) sans aucune exposition réseau.
+- **Rapports lisibles** : `/report/<mission_id>` et `/api/report` servent le
+  rapport Markdown rendu en HTML local, expurgé des secrets. Dans Telegram, le
+  chemin local n'est plus cliquable (bloc code) et un lien « Ouvrir le rapport »
+  ouvre cette page locale.
 
 ## Lancer
 
@@ -116,6 +125,12 @@ et propose un plan de tests, sans l'exécuter :
   Une commande inconnue proche est suggérée (`/changez` → `/changes`).
 - Les commandes sont déclarées auprès de Telegram (`setMyCommands`) : taper
   `/` affiche la liste des commandes disponibles.
+- Pendant `/testapi`, `/testui`, `/testall`, `/testchange`, `/testanalyst`,
+  `/testdesign` et `/approve`, le bot envoie une **photo du bureau virtuel** et
+  la remplace toutes les **2,5 s** (légende : étape, %, temps écoulé). Réglable
+  avec `OFFICE_IMAGE_INTERVAL_SECONDS` ; désactivable avec
+  `OFFICE_LIVE_IMAGE=false`. En cas d'échec, le message texte de progression
+  reste seul et la mission continue.
 
 ## Commandes Telegram
 
@@ -130,6 +145,7 @@ et propose un plan de tests, sans l'exécuter :
 | `/testdevops` | Prépare la branche/PR DevOps ; `/approve <id>` obligatoire |
 | `/testreport [mission_id]` | Affiche le dernier rapport (ou celui d'une mission) |
 | `/missions`, `/status <id>`, `/approve <id>`, `/stop <id>` | Suivi et contrôle des missions |
+| `/testreport [mission_id]` | Rapport Markdown en texte ; le lien « Ouvrir le rapport » ouvre le rendu HTML local |
 
 Le **texte libre est désactivé** : un message hors commande reçoit un refus
 explicite et ne crée aucune mission.

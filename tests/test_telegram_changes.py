@@ -9,7 +9,11 @@ from telegram.ext import CallbackQueryHandler, CommandHandler
 
 from app.config import Settings
 from app.domain.models import Mission, MissionStatus
-from app.telegram.gateway import TelegramGateway, _clean_analysis_text
+from app.telegram.gateway import (
+    TelegramGateway,
+    _clean_analysis_text,
+    _mission_result_text,
+)
 from app.tools.change_detector import (
     ChangeDetectionError,
     ChangeReport,
@@ -838,3 +842,23 @@ async def test_testreport_sends_latest_report_and_validates_id(
     context = SimpleNamespace(args=["../secret"])
     await gateway._testreport(bad, context)  # type: ignore[arg-type]
     assert "Identifiant de mission invalide" in bad.effective_message.replies[-1]
+
+
+def test_mission_result_hides_local_path_as_code_and_links_report() -> None:
+    mission = Mission(
+        instruction="Test API",
+        status=MissionStatus.COMPLETED,
+        report_path=r"C:\Users\MAbdo\Desktop\Football\reports\missions\abc.md",
+    )
+
+    text = _mission_result_text(
+        mission,
+        duration_s=19.4,
+        office_url="http://127.0.0.1:5180",
+    )
+
+    assert f'<code>{mission.report_path}</code>' in text
+    assert f'href="http://127.0.0.1:5180/report/{mission.id}"' in text
+    assert "Ouvrir le rapport" in text
+    assert "Durée : 19 s" in text
+    assert "Statut : completed" in text
