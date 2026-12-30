@@ -11,7 +11,6 @@ from app.agents.phase7 import DevOpsAgent, QAReporterAgent
 from app.config import Settings, get_settings
 from app.domain.models import Event, Mission, MissionStatus, Task
 from app.events.bus import EventBus
-from app.llm.gemini import GeminiClient
 from app.orchestrator.graph import build_graph
 from app.orchestrator.planner import mission_requires_approval
 from app.store.sqlite_store import SqliteStore
@@ -30,12 +29,11 @@ class Manager:
         self.store = SqliteStore(Path(self.settings.mission_db_path))
         self.bus = EventBus(self.store)
         self._cancelled: set[str] = set()
-        self.llm = GeminiClient(self.settings)
         self.api_probe = ApiProbe(self.settings)
         self.agents = {
-            "qa_analyst": QAAnalystAgent(self.settings, self.llm),
-            "test_designer": TestDesignerAgent(self.settings, self.llm),
-            "api_tester": APITesterAgent(self.settings, self.llm, self.api_probe),
+            "qa_analyst": QAAnalystAgent(self.settings),
+            "test_designer": TestDesignerAgent(self.settings),
+            "api_tester": APITesterAgent(self.settings, self.api_probe),
             "api_automation": APIAutomationAgent(self.settings),
             "ui_automation": UIAutomationAgent(self.settings),
             "devops": DevOpsAgent(self.settings),

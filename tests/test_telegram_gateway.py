@@ -16,7 +16,7 @@ from telegram.warnings import PTBUserWarning
 
 import app.telegram.gateway as gateway_module
 from app.config import Settings
-from app.domain.models import Mission, MissionStatus
+from app.domain.models import Mission, MissionStatus, Task, TaskStatus
 from app.orchestrator.manager import Manager
 from app.telegram.auth import DENIED_MESSAGE
 from app.telegram.gateway import TelegramGateway
@@ -104,7 +104,7 @@ class FakeManager:
         assert self.mission is not None
         return {
             "mission": self.mission,
-            "tasks": [],
+            "tasks": getattr(self, "tasks", []),
             "events": [],
         }
 
@@ -381,6 +381,58 @@ async def test_typing_indicator_is_sent_during_execution(tmp_path: Path) -> None
 
     assert update.bot.actions
     assert update.bot.actions[0][0] == 42
+
+
+@pytest.mark.asyncio
+async def test_typing_loop_edits_progress_with_step_and_elapsed(
+    tmp_path: Path,
+) -> None:
+    mission = Mission(instruction="Test API de l'application (/testapi)")
+    manager = FakeManager(mission)
+    manager.tasks = [
+        Task(
+            mission_id=mission.id,
+            key="api_design",
+            agent="api_tester",
+            title="API",
+            status=TaskStatus.COMPLETED,
+        ),
+        Task(
+            mission_id=mission.id,
+            key="api_automation",
+            agent="api_automation",
+            title="Automation",
+            status=TaskStatus.RUNNING,
+        ),
+    ]
+    gateway = make_gateway(tmp_path, manager)
+    update = FakeUpdateWithChat()
+
+    class EditableMessage:
+        def __init__(self) -> None:
+            self.edits: list[str] = []
+
+        async def edit_text(self, text: str) -> None:
+            self.edits.append(text)
+
+    message = EditableMessage()
+    task = asyncio.create_task(
+        gateway._typing_loop(  # type: ignore[arg-type]
+            update,
+            mission_id=mission.id,
+            message=message,
+            started=0.0,
+        )
+    )
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert message.edits
+    assert "étape 1/2 (50 %)" in message.edits[0]
+    assert "api_automation" in message.edits[0]
+    assert "Temps écoulé :" in message.edits[0]
 
 
 @pytest.mark.asyncio

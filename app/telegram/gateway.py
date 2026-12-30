@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.error import InvalidToken
 from telegram.ext import (
@@ -58,11 +60,33 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 3900
 MAX_PREVIEW_DIFF_CHARS = 1200
+MAX_DIFF_MESSAGE_CHARS = 3200
+MAX_DIFF_LINE_CHARS = 300
 MAX_PREVIEW_FILES = 25
 RECENT_MISSIONS_LIMIT = 10
 SECRET_PLACEHOLDER = "[redacted]"
 # Telegram n'affiche « en train d'écrire… » que quelques secondes : on le répète.
 TYPING_INTERVAL_SECONDS = 4.0
+PROGRESS_INTERVAL_SECONDS = TYPING_INTERVAL_SECONDS
+DONE_TASK_STATUSES = frozenset({"completed", "failed", "skipped", "blocked"})
+
+BOT_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("start", "Démarrer le bot"),
+    ("help", "Afficher l'aide"),
+    ("changes", "Voir les changements et synchroniser la stack"),
+    ("testchange", "Tester les changements synchronisés"),
+    ("testanalyst", "QA Analyst : analyse et stratégie"),
+    ("testdesign", "Test Designer : conception des cas"),
+    ("testapi", "API Tester + API Automation"),
+    ("testui", "UI Automation (Playwright)"),
+    ("testall", "Campagne complète API + UI"),
+    ("testdevops", "DevOps (approbation requise)"),
+    ("testreport", "Afficher le dernier rapport"),
+    ("missions", "Lister les missions récentes"),
+    ("status", "Statut d'une mission"),
+    ("approve", "Approuver puis exécuter une mission"),
+    ("stop", "Annuler une mission"),
+)
 
 FREE_TEXT_DISABLED_TEXT = (
     "Texte libre désactivé. Utilisez une commande explicite de /help "
@@ -138,24 +162,7 @@ TEST_SCOPE_COMMANDS = {
     ),
 }
 
-KNOWN_COMMANDS = (
-    "start",
-    "help",
-    "changes",
-    "change",
-    "testchange",
-    "testanalyst",
-    "testdesign",
-    "testapi",
-    "testui",
-    "testdevops",
-    "testall",
-    "testreport",
-    "missions",
-    "status",
-    "approve",
-    "stop",
-)
+KNOWN_COMMANDS = tuple(command for command, _ in BOT_COMMANDS)
 
 
 class SecretRedactionFilter(logging.Filter):
@@ -255,7 +262,12 @@ class TelegramGateway:
                 "éviter un bot sans allowlist."
             )
 
-        application = Application.builder().token(token).build()
+        application = (
+            Application.builder()
+            .token(token)
+            .post_init(self._post_init)
+            .build()
+        )
 
         # Contrôle de l'allowlist avant tout autre handler, pour chaque update.
         application.add_handler(TypeHandler(Update, self._guard), group=-1)
@@ -263,7 +275,6 @@ class TelegramGateway:
         application.add_handler(CommandHandler("start", self._start))
         application.add_handler(CommandHandler("help", self._help))
         application.add_handler(CommandHandler("changes", self._changes))
-        application.add_handler(CommandHandler("change", self._changes))
         application.add_handler(CommandHandler("testchange", self._testchange))
         application.add_handler(CommandHandler("testanalyst", self._testanalyst))
         application.add_handler(CommandHandler("testdesign", self._testdesign))
@@ -290,6 +301,20 @@ class TelegramGateway:
         )
         application.add_error_handler(self._on_error)
         return application
+
+    async def _post_init(self, application: Application) -> None:
+        """Déclare les commandes pour l'autocomplétion Telegram."""
+        commands = [
+            BotCommand(command, description)
+            for command, description in BOT_COMMANDS
+        ]
+        try:
+            await application.bot.set_my_commands(commands)
+        except Exception:
+            logger.warning(
+                "Enregistrement des commandes Telegram impossible : "
+                "l'autocomplétion peut rester absente."
+            )
 
     def run(self) -> None:
         application = self.build_application()
@@ -387,7 +412,7 @@ class TelegramGateway:
             await self._reply(update, "Usage : /approve <mission_id>")
             return
 
-        await self._reply(
+        waiting_message = await self._reply(
             update,
             _waiting_text(
                 mission_id,
@@ -400,6 +425,7 @@ class TelegramGateway:
                 update,
                 mission_id,
                 approved=True,
+                message=waiting_message,
             )
         except ValueError:
             await self._reply(update, f"Mission introuvable : {mission_id}")
@@ -531,7 +557,7 @@ class TelegramGateway:
             )
             return
 
-        await self._reply(
+        waiting_message = await self._reply(
             update,
             _waiting_text(
                 mission.id,
@@ -542,6 +568,7 @@ class TelegramGateway:
         mission, duration_s = await self._run_mission_with_feedback(
             update,
             mission.id,
+            message=waiting_message,
         )
         await self._reply(
             update,
@@ -636,14 +663,14 @@ class TelegramGateway:
             await self._execute_created_mission(update, mission)
             return
 
-        await self._reply(
+        waiting_message = await self._reply(
             update,
             _waiting_text(
                 mission.id, "créée", office_url=self.settings.office_url
             ),
         )
         mission, duration_s = await self._run_mission_with_feedback(
-            update, mission.id
+            update, mission.id, message=waiting_message
         )
         cleared = False
         if mission.status == MissionStatus.COMPLETED:
@@ -711,21 +738,43 @@ class TelegramGateway:
         return report, build_change_plan(report, self.settings)
 
     async def _send_change_preview(self, update: Update) -> None:
-        await self._reply(update, "⏳ Analyse des changements en cours…")
-        typing_task = asyncio.create_task(self._typing_loop(update))
+        started = time.monotonic()
+        status_message = await self._reply(
+            update, "⏳ Analyse des changements en cours…"
+        )
+        typing_task = asyncio.create_task(
+            self._typing_loop(
+                update,
+                message=status_message,
+                started=started,
+                label="Analyse des changements en cours…",
+            )
+        )
         try:
-            report, plan = await asyncio.to_thread(self._detect_and_plan)
+            try:
+                report, plan = await asyncio.to_thread(self._detect_and_plan)
+            finally:
+                typing_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await typing_task
         except (ChangeDetectionError, ValueError) as exc:
+            await self._finish_status_message(
+                status_message, "❌ Analyse des changements en échec.", started
+            )
             await self._reply(update, f"⚠️ Détection impossible : {exc}")
             return
-        finally:
-            typing_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await typing_task
+        await self._finish_status_message(
+            status_message,
+            "✅ Analyse des changements terminée.",
+            started,
+        )
         state = await asyncio.to_thread(load_state, self.settings)
         markup = _change_keyboard(report, plan, state)
         await self._reply(
-            update, _change_preview_text(report, plan, state), markup=markup
+            update,
+            _change_preview_text(report, plan, state),
+            markup=markup,
+            parse_mode="HTML",
         )
 
     async def _change_callback(
@@ -776,11 +825,31 @@ class TelegramGateway:
             )
             return
         base = report.base_sha[:10] if report.base_sha else "aucune"
-        await self._reply(
-            update,
-            f"📄 Diff complet ({base} → {report.head_sha[:10]})\n\n"
-            f"{report.diff.strip()}",
-        )
+        head = report.head_sha[:10]
+        sections = _parse_diff_sections(report.diff)
+        if not sections:
+            text = (
+                f"📄 Diff complet ({_esc(base)} → {_esc(head)})\n\n"
+                f"<pre>{_esc(report.diff.strip())}</pre>"
+            )
+            await self._reply(update, text, parse_mode="HTML")
+            return
+        for section in sections:
+            header = (
+                f"📄 Diff complet ({_esc(base)} → {_esc(head)})\n\n"
+                f"📄 <b>{_esc(section.path)}</b> "
+                f"· <b>+{section.added} −{section.removed}</b>\n"
+            )
+            chunks = _chunk_escaped_lines(
+                section.lines,
+                MAX_DIFF_MESSAGE_CHARS - len(header) - len("<pre></pre>"),
+            )
+            for chunk in chunks:
+                await self._reply(
+                    update,
+                    f"{header}<pre>{chunk}</pre>",
+                    parse_mode="HTML",
+                )
 
     async def _ignore_changes(
         self, update: Update, report: ChangeReport
@@ -803,14 +872,33 @@ class TelegramGateway:
 
     async def _sync_stack(self, update: Update, report: ChangeReport) -> None:
         async with self._sync_lock:
-            await self._reply(
+            started = time.monotonic()
+            status_message = await self._reply(
                 update,
                 "⏳ Synchronisation de la stack de test en cours…\n"
                 "Reconstruction Docker (--build) puis redémarrage : cela peut "
                 "prendre plusieurs minutes.",
             )
-            result = await asyncio.to_thread(self._sync_runner)
+            typing_task = asyncio.create_task(
+                self._typing_loop(
+                    update,
+                    message=status_message,
+                    started=started,
+                    label="Synchronisation de la stack de test en cours…",
+                )
+            )
+            try:
+                result = await asyncio.to_thread(self._sync_runner)
+            finally:
+                typing_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await typing_task
             if not result.ok:
+                await self._finish_status_message(
+                    status_message,
+                    "❌ Synchronisation de la stack de test en échec.",
+                    started,
+                )
                 await self._reply(
                     update,
                     "❌ Échec de la synchronisation de la stack de test.\n"
@@ -819,6 +907,11 @@ class TelegramGateway:
                     "précédent.",
                 )
                 return
+            await self._finish_status_message(
+                status_message,
+                "✅ Synchronisation de la stack de test terminée.",
+                started,
+            )
             try:
                 fresh = await asyncio.to_thread(self._detect_report)
                 await asyncio.to_thread(
@@ -885,41 +978,124 @@ class TelegramGateway:
         mission_id: str,
         *,
         approved: bool = False,
+        message: object | None = None,
     ) -> tuple[Mission, float]:
         """Exécute la mission en gardant l'utilisateur informé de l'attente.
 
-        L'indicateur « en train d'écrire » est renvoyé périodiquement tant que
-        le Manager travaille, puis arrêté. La durée réelle est retournée pour
-        être affichée dans la réponse finale.
+        Le message d'attente est édité avec le temps écoulé et l'avancement
+        par étapes ; l'indicateur « en train d'écrire » est renvoyé
+        périodiquement tant que le Manager travaille, puis arrêté. La durée
+        réelle est retournée pour être affichée dans la réponse finale.
         """
         started = time.monotonic()
-        typing_task = asyncio.create_task(self._typing_loop(update))
+        typing_task = asyncio.create_task(
+            self._typing_loop(
+                update,
+                mission_id=mission_id,
+                message=message,
+                started=started,
+            )
+        )
         try:
             mission = await self._run_mission(mission_id, approved=approved)
         finally:
             typing_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await typing_task
-        return mission, time.monotonic() - started
+        elapsed = time.monotonic() - started
+        await self._finish_status_message(
+            message,
+            f"✅ Mission {mission_id} terminée ({mission.status.value}).",
+            started,
+        )
+        return mission, elapsed
 
-    async def _typing_loop(self, update: Update) -> None:
-        """Maintient l'indicateur d'activité Telegram pendant l'exécution."""
+    async def _typing_loop(
+        self,
+        update: Update,
+        *,
+        mission_id: str | None = None,
+        message: object | None = None,
+        started: float | None = None,
+        label: str = "Exécution en cours…",
+    ) -> None:
+        """Maintient l'activité Telegram et édite l'avancement de l'attente."""
         get_bot = getattr(update, "get_bot", None)
         bot = get_bot() if callable(get_bot) else None
         chat_id = getattr(update.effective_message, "chat_id", None)
         if bot is None or chat_id is None:
             return
+        start = started if started is not None else time.monotonic()
 
         while True:
             try:
                 await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+                if message is not None and hasattr(message, "edit_text"):
+                    progress = (
+                        await self._mission_progress(mission_id)
+                        if mission_id
+                        else None
+                    )
+                    await message.edit_text(
+                        _progress_text(
+                            mission_id,
+                            time.monotonic() - start,
+                            progress,
+                            label=label,
+                            office_url=self.settings.office_url,
+                        )
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception:
                 # Un échec d'indicateur ne doit jamais interrompre la mission.
                 logger.debug("Indicateur d'activité Telegram indisponible.")
                 return
-            await asyncio.sleep(TYPING_INTERVAL_SECONDS)
+            await asyncio.sleep(PROGRESS_INTERVAL_SECONDS)
+
+    async def _mission_progress(
+        self, mission_id: str
+    ) -> tuple[int, int, str | None] | None:
+        """Lit l'avancement des tâches sans jamais bloquer la mission."""
+        try:
+            return await asyncio.to_thread(self._read_mission_progress, mission_id)
+        except Exception:
+            return None
+
+    def _read_mission_progress(
+        self, mission_id: str
+    ) -> tuple[int, int, str | None] | None:
+        manager = self.managers.get()
+        status = getattr(manager, "status", None)
+        if not callable(status):
+            return None
+        data = status(mission_id)
+        tasks = data.get("tasks") or []
+        total = len(tasks)
+        if total == 0:
+            return (0, 0, None)
+        done = 0
+        running_agent: str | None = None
+        for task in tasks:
+            value = getattr(task, "status", "")
+            value = getattr(value, "value", value)
+            if value in DONE_TASK_STATUSES:
+                done += 1
+            elif value == "running" and running_agent is None:
+                running_agent = getattr(task, "agent", None)
+        return (done, total, running_agent)
+
+    async def _finish_status_message(
+        self,
+        message: object | None,
+        text: str,
+        started: float,
+    ) -> None:
+        if message is None or not hasattr(message, "edit_text"):
+            return
+        elapsed = _format_elapsed(time.monotonic() - started)
+        with contextlib.suppress(Exception):
+            await message.edit_text(f"{text} · {elapsed}")
 
     async def _run_mission(
         self,
@@ -997,24 +1173,37 @@ class TelegramGateway:
         text: str,
         *,
         markup: InlineKeyboardMarkup | None = None,
-    ) -> None:
+        parse_mode: str | None = None,
+    ) -> object | None:
         message = update.effective_message
         if message is None:
-            return
+            return None
 
+        if parse_mode == "HTML":
+            chunks = _split_html_chunks(text, MAX_MESSAGE_LENGTH)
+        else:
+            chunks = [
+                text[start : start + MAX_MESSAGE_LENGTH]
+                for start in range(0, max(len(text), 1), MAX_MESSAGE_LENGTH)
+            ]
+        first_message: object | None = None
         first = True
-        for start in range(0, max(len(text), 1), MAX_MESSAGE_LENGTH):
-            chunk = text[start : start + MAX_MESSAGE_LENGTH]
+        for chunk in chunks:
+            kwargs: dict[str, object] = {}
+            if first and markup is not None:
+                kwargs["reply_markup"] = markup
+            if parse_mode:
+                kwargs["parse_mode"] = parse_mode
             try:
-                if first and markup is not None:
-                    await message.reply_text(chunk, reply_markup=markup)
-                else:
-                    await message.reply_text(chunk)
+                sent = await message.reply_text(chunk, **kwargs)
             except Exception:
                 # Aucun détail technique ni secret n'est journalisé.
                 logger.warning("Échec de l'envoi d'une réponse Telegram.")
-                return
+                return first_message
+            if first:
+                first_message = sent
             first = False
+        return first_message
 
     async def _on_error(
         self,
@@ -1085,14 +1274,191 @@ def _mission_result_text(
     return "\n".join(lines)
 
 
-def _diff_excerpt(diff: str, limit: int = MAX_PREVIEW_DIFF_CHARS) -> str:
-    text = diff.rstrip()
+@dataclass
+class _DiffSection:
+    path: str
+    added: int = 0
+    removed: int = 0
+    lines: list[str] = field(default_factory=list)
+
+
+def _esc(value: object) -> str:
+    return html.escape(str(value), quote=False)
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours:d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _progress_text(
+    mission_id: str | None,
+    elapsed: float,
+    progress: tuple[int, int, str | None] | None,
+    *,
+    label: str = "Exécution en cours…",
+    office_url: str = "",
+) -> str:
+    elapsed_text = _format_elapsed(elapsed)
+    if mission_id:
+        if progress is not None and progress[1] > 0:
+            done, total, agent = progress
+            percent = min(99, int(done * 100 / total))
+            lines = [
+                f"⏳ Mission {mission_id} — étape {done}/{total} ({percent} %)",
+                f"Temps écoulé : {elapsed_text}",
+            ]
+            if agent:
+                lines.append(f"Agent en cours : {agent}")
+        else:
+            lines = [
+                f"⏳ Mission {mission_id} — préparation du plan…",
+                f"Temps écoulé : {elapsed_text}",
+            ]
+        link = _office_link(office_url, mission_id)
+        if link:
+            lines.append(f"🖥️ Bureau virtuel : {link}")
+        return "\n".join(lines)
+    return f"⏳ {label}\nTemps écoulé : {elapsed_text}"
+
+
+def _diff_path_from_header(header: str) -> str:
+    match = re.search(r" b/(.+)$", header)
+    if match:
+        return match.group(1).strip('"')
+    parts = header.split()
+    return parts[-1].removeprefix("b/") if parts else "fichier"
+
+
+def _truncate_diff_line(line: str, limit: int = MAX_DIFF_LINE_CHARS) -> str:
+    if len(line) <= limit:
+        return line
+    return line[:limit].rstrip() + " …"
+
+
+def _compact_hunk_header(line: str) -> str:
+    match = re.match(r"^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)", line)
+    return match.group(1) if match else _truncate_diff_line(line, 80)
+
+
+def _parse_diff_sections(diff: str) -> list[_DiffSection]:
+    sections: list[_DiffSection] = []
+    current: _DiffSection | None = None
+    for raw in diff.splitlines():
+        if raw.startswith("diff --git "):
+            current = _DiffSection(path=_diff_path_from_header(raw))
+            sections.append(current)
+            continue
+        if current is None:
+            continue
+        if raw.startswith("@@ "):
+            current.lines.append(_compact_hunk_header(raw))
+        elif raw.startswith("+") and not raw.startswith("+++"):
+            current.added += 1
+            current.lines.append(_truncate_diff_line(raw))
+        elif raw.startswith("-") and not raw.startswith("---"):
+            current.removed += 1
+            current.lines.append(_truncate_diff_line(raw))
+        elif raw.startswith(" "):
+            current.lines.append(_truncate_diff_line(raw))
+        # En-têtes Git (index, ---, +++, modes, renommages) ignorés.
+    return sections
+
+
+def _chunk_escaped_lines(lines: list[str], budget: int) -> list[str]:
+    safe_budget = max(200, budget)
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for raw in lines:
+        line = _esc(raw)
+        if len(line) > safe_budget:
+            line = line[:safe_budget]
+        extra = 1 if current else 0
+        if current and current_len + extra + len(line) > safe_budget:
+            chunks.append("\n".join(current))
+            current = [line]
+            current_len = len(line)
+        else:
+            current.append(line)
+            current_len += extra + len(line)
+    if current:
+        chunks.append("\n".join(current))
+    return chunks or [""]
+
+
+def _render_diff_preview(
+    diff: str, limit: int = MAX_PREVIEW_DIFF_CHARS
+) -> str:
+    sections = _parse_diff_sections(diff)
+    if not sections:
+        raw = _esc(diff.strip())
+        if len(raw) > limit:
+            raw = raw[:limit].rstrip() + "\n…"
+        return f"<pre>{raw}</pre>"
+    blocks: list[str] = []
+    budget = limit
+    for section in sections:
+        if budget <= 0:
+            break
+        lines: list[str] = []
+        for raw_line in section.lines:
+            escaped_line = _esc(raw_line)
+            cost = len(escaped_line) + 1
+            if cost > budget:
+                lines.append("…")
+                budget = 0
+                break
+            lines.append(raw_line)
+            budget -= cost
+        header = (
+            f"📄 {section.path} "
+            f"(+{section.added} −{section.removed})"
+        )
+        body = "\n".join(_esc(line) for line in lines)
+        blocks.append(f"{_esc(header)}\n<pre>{body}</pre>")
+    return "\n".join(blocks) if blocks else "<pre>…</pre>"
+
+
+def _split_html_chunks(text: str, limit: int = MAX_MESSAGE_LENGTH) -> list[str]:
+    """Découpe un texte HTML en respectant l'équilibre des balises <pre>."""
     if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    if "\n" in cut:
-        cut = cut.rsplit("\n", 1)[0]
-    return cut.rstrip() + "\n…"
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    in_pre = False
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if not current:
+            return
+        chunk = "\n".join(current)
+        if in_pre:
+            chunk += "</pre>"
+        chunks.append(chunk)
+        current = ["<pre>"] if in_pre else []
+        current_len = len("<pre>") if in_pre else 0
+
+    for line in text.split("\n"):
+        extra = 1 if current else 0
+        closing = len("</pre>") if in_pre else 0
+        if current and current_len + extra + len(line) + closing > limit:
+            flush()
+            extra = 1 if current else 0
+            closing = len("</pre>") if in_pre else 0
+        current.append(line)
+        current_len += extra + len(line)
+        in_pre = (
+            in_pre + line.count("<pre>") - line.count("</pre>")
+        ) > 0
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
 
 
 def _stack_status_line(state: dict, report: ChangeReport) -> str:
@@ -1138,51 +1504,55 @@ def _change_preview_text(
     lines = [
         "🔍 Détecteur de changements — aperçu",
         "",
-        f"📌 Référence comparée : {base} → {report.head_sha[:10]}",
-        f"🌿 Branche : {report.head_ref}",
-        f"📦 Commits : {len(report.commits)} · Fichiers : {len(report.files)}",
+        f"📌 Référence comparée : {_esc(base)} → {_esc(report.head_sha[:10])}",
+        f"🌿 Branche : {_esc(report.head_ref)}",
+        f"📦 Commits : {len(report.commits)} · "
+        f"Fichiers : {len(report.files)}",
     ]
     if report.commits:
         lines.append("")
         lines.append("📝 Commits :")
         for commit in report.commits[:5]:
-            lines.append(f"• {commit}")
+            lines.append(f"• {_esc(commit)}")
         if len(report.commits) > 5:
             lines.append(f"• … et {len(report.commits) - 5} autre(s)")
     lines.append("")
     if report.files:
         lines.append(f"📄 Fichiers modifiés ({len(report.files)}) :")
         for change in report.files[:MAX_PREVIEW_FILES]:
-            lines.append(f"• {change.status} [{change.zone}] {change.path}")
+            lines.append(
+                f"• {_esc(change.status)} [{_esc(change.zone)}] "
+                f"{_esc(change.path)}"
+            )
         if len(report.files) > MAX_PREVIEW_FILES:
             lines.append(
                 f"• … et {len(report.files) - MAX_PREVIEW_FILES} autre(s)"
             )
     else:
         lines.append("📄 Fichiers modifiés : aucun")
-    lines.extend(["", f"🧭 Recommandation : {recommendation}"])
+    lines.extend(["", f"🧭 Recommandation : {_esc(recommendation)}"])
     openapi = report.openapi
     if openapi.compared:
         lines.append(
-            f"\n🔌 OpenAPI : +{len(openapi.added)} ~{len(openapi.changed)} "
-            f"-{len(openapi.removed)}"
+            f"\n🔌 OpenAPI : +{len(openapi.added)} "
+            f"~{len(openapi.changed)} -{len(openapi.removed)}"
         )
         operations = (
-            [f"• + {operation}" for operation in openapi.added[:5]]
-            + [f"• ~ {operation}" for operation in openapi.changed[:5]]
-            + [f"• - {operation}" for operation in openapi.removed[:5]]
+            [f"• + {_esc(operation)}" for operation in openapi.added[:5]]
+            + [f"• ~ {_esc(operation)}" for operation in openapi.changed[:5]]
+            + [f"• - {_esc(operation)}" for operation in openapi.removed[:5]]
         )
         if operations:
             lines.extend(operations)
     elif openapi.note:
-        lines.append(f"\n🔌 OpenAPI : {openapi.note}")
+        lines.append(f"\n🔌 OpenAPI : {_esc(openapi.note)}")
 
     if report.diff.strip():
         lines.extend(
             [
                 "",
                 "💻 Extrait du code modifié :",
-                _diff_excerpt(report.diff),
+                _render_diff_preview(report.diff),
             ]
         )
 
@@ -1190,7 +1560,7 @@ def _change_preview_text(
     if plan.proposed_tasks:
         lines.append("🧪 Plan proposé :")
         lines.extend(
-            f"• {task.agent} — {task.title}"
+            f"• {_esc(task.agent)} — {_esc(task.title)}"
             for task in plan.proposed_tasks[:8]
         )
     else:
@@ -1198,13 +1568,13 @@ def _change_preview_text(
     if plan.llm_analysis:
         analysis = _clean_analysis_text(plan.llm_analysis)
         if analysis:
-            lines.extend(["", "💡 Analyse :", analysis])
+            lines.extend(["", "💡 Analyse :", _esc(analysis)])
     warnings = report.warnings + plan.warnings
     if warnings:
         lines.append("")
-        lines.extend(f"⚠️ {warning}" for warning in warnings)
+        lines.extend(f"⚠️ {_esc(warning)}" for warning in warnings)
     lines.append("")
-    lines.append(f"🖥️ {_stack_status_line(state, report)}")
+    lines.append(f"🖥️ {_esc(_stack_status_line(state, report))}")
     if plan.recommendation != RECOMMENDATION_NO_CHANGES:
         lines.append("")
         lines.append(

@@ -32,17 +32,6 @@ SPEC = {
 }
 
 
-class FakeLLM:
-    def __init__(self, text: str = "Synthèse LLM") -> None:
-        self.text = text
-        self.available = True
-        self.calls: list[tuple[str, str | None]] = []
-
-    def generate(self, prompt: str, *, system_instruction: str | None = None) -> str:
-        self.calls.append((prompt, system_instruction))
-        return self.text
-
-
 class FakeProbe:
     def __init__(self, outcome: ProbeOutcome) -> None:
         self.outcome = outcome
@@ -86,31 +75,28 @@ def test_qa_analyst_without_real_agents_keeps_deterministic_fallback(
     tmp_path: Path,
 ) -> None:
     settings = make_settings(tmp_path, real_agents_enabled=False)
-    llm = FakeLLM()
     mission = make_mission()
     task = make_task(mission, "qa_analyst", "analysis")
 
-    result = QAAnalystAgent(settings, llm=llm).run(task, mission)
+    result = QAAnalystAgent(settings).run(task, mission)
 
-    assert llm.calls == []
     assert "Aucun test réel n'a été exécuté" in result.summary
     assert not (tmp_path / "workspace" / "missions" / mission.id).exists()
 
 
-def test_qa_analyst_uses_gemini_and_writes_evidence(tmp_path: Path) -> None:
+def test_qa_analyst_is_deterministic_even_when_real_agents_enabled(
+    tmp_path: Path,
+) -> None:
     settings = make_settings(tmp_path)
-    llm = FakeLLM("Analyse enrichie par Gemini.")
     mission = make_mission()
     task = make_task(mission, "qa_analyst", "analysis")
 
-    result = QAAnalystAgent(settings, llm=llm).run(task, mission)
+    result = QAAnalystAgent(settings).run(task, mission)
 
-    assert llm.calls
-    assert "Analyse enrichie par Gemini." in result.summary
-    assert result.evidence
-    evidence = Path(result.evidence[0])
-    assert evidence.is_file()
-    assert "Analyse enrichie par Gemini." in evidence.read_text(encoding="utf-8")
+    assert "Aucun test réel n'a été exécuté" in result.summary
+    assert "Gemini" not in result.summary
+    assert result.evidence == []
+    assert not (tmp_path / "workspace" / "missions" / mission.id).exists()
 
 
 def test_api_tester_generates_postman_and_runs_probe(
@@ -137,17 +123,16 @@ def test_api_tester_generates_postman_and_runs_probe(
         summary="Sondes API réelles terminées : 1/1 réussie.",
     )
     probe = FakeProbe(outcome)
-    llm = FakeLLM("Risques résiduels : couverture UI à compléter.")
     settings = make_settings(tmp_path)
     mission = make_mission()
     task = make_task(mission, "api_tester", "api_design")
 
-    result = APITesterAgent(settings, llm=llm, probe=probe).run(task, mission)
+    result = APITesterAgent(settings, probe=probe).run(task, mission)
 
     assert probe.calls == [mission.id]
     assert "Collection Postman générée" in result.summary
     assert "Sondes API réelles terminées" in result.summary
-    assert "Risques résiduels" in result.summary
+    assert "Gemini" not in result.summary
     assert (tmp_path / "postman" / "collections" / "football-qa.json").is_file()
     assert (
         tmp_path / "postman" / "environments" / "football-qa-test.json"
@@ -181,9 +166,7 @@ def test_api_tester_does_not_invent_anomaly_when_probe_is_blocked(
     mission = make_mission()
     task = make_task(mission, "api_tester", "api_design")
 
-    result = APITesterAgent(
-        settings, llm=FakeLLM(), probe=FakeProbe(outcome)
-    ).run(task, mission)
+    result = APITesterAgent(settings, probe=FakeProbe(outcome)).run(task, mission)
 
     assert "API injoignable" in result.summary
     assert "Anomalies reproductibles" not in result.summary

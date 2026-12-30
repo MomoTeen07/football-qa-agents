@@ -19,8 +19,8 @@ Système multi-agents QA pour tester l'application locale `football-qa`.
 - Toute modification doit aussi mettre à jour **`README.md`** et
   **`PROJECT_CONTEXT.md`**. Une PR n'est pas terminée si l'un des trois fichiers
   est en retard.
-- Dernière entrée publiée : **0.11.0 — Commandes Telegram explicites et test
-  des changements** (30 décembre 2026). Phase 9 terminée ; rapport final :
+- Dernière entrée publiée : **0.12.0 — Lisibilité Telegram, progression et
+  désactivation de Gemini** (30 décembre 2026). Phase 9 terminée ; rapport final :
   `reports/phase-9-hardening.md`.
 
 ## Intégration continue
@@ -37,7 +37,7 @@ fusion ; il peut aussi être lancé manuellement (`workflow_dispatch`).
 .github/              CI GitHub Actions (pytest sur chaque PR)
 CHANGELOG.md          Historique daté des modifications
 app/                  Manager, agents, outils, événements
-app/llm/              Client Gemini free tier
+app/llm/              Ancien client Gemini (désactivé, conservé pour référence)
 app/tools/            OpenAPI, Postman, sondes, suites, Allure, DevOps
 office/               Bureau virtuel 2D
 postman/              Collections et environnements Postman
@@ -52,10 +52,10 @@ tests/                Tests du système multi-agents
 
 - Python **3.12.10** natif (obligatoire : `requires-python >= 3.12`).
 - `.venv` recréé et dépendances `requirements.txt` installées.
-- `.env` complété : **clés Gemini et Telegram disponibles**,
+- `.env` complété : **clé Telegram disponible**,
   `REAL_AGENTS_ENABLED=true` → agents réels actifs. Les valeurs ne sont
   jamais affichées ni versionnées.
-- `.venv\Scripts\python.exe -m pytest` → **233 passed**.
+- `.venv\Scripts\python.exe -m pytest` → **238 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l'exécution UI réelle est possible.
 - Projet cible `football-qa` présent à côté du projet QA
@@ -64,9 +64,9 @@ tests/                Tests du système multi-agents
 - **GitHub CLI** `gh` 2.103.3 installé via winget et authentifié via le
   navigateur ; le jeton reste dans le keyring Windows, jamais dans le projet.
 
-Sans clés, tous les tests passent et les agents basculent sur leur repli
-déterministe. Pour réactiver Gemini et Telegram, renseigner
-`GEMINI_API_KEY` et `TELEGRAM_BOT_TOKEN` dans `.env`, sans jamais les afficher.
+Sans clé, tous les tests passent : les agents sont **entièrement déterministes**
+et Gemini est désactivé. Pour le bot Telegram, renseigner
+`TELEGRAM_BOT_TOKEN` dans `.env`, sans jamais l'afficher.
 
 ## Deux machines de travail
 
@@ -78,8 +78,8 @@ régression : il faut d'abord identifier la machine.
 | Utilisateur | `stgadmin` | `MAbdo` |
 | Projet cible `football-qa` | présent | présent |
 | Stack de test Docker | opérationnelle | opérationnelle |
-| Clés Gemini / Telegram | présentes dans `.env` | présentes dans `.env` |
-| Tests unitaires | à jour après `git pull` sur `main` | **233 passed** |
+| Clés Telegram | présente dans `.env` | présente dans `.env` |
+| Tests unitaires | à jour après `git pull` sur `main` | **238 passed** |
 
 Les deux PC permettent désormais les missions réelles. Sur le PC personnel, le
 projet cible est une copie de travail du dépôt `Football` ; en cas de
@@ -212,26 +212,29 @@ de la stack de test (`/openapi.json`).
 
 Sortie : rapport lisible + **plan de tests proposé** (agents `api_tester`,
 `api_automation`, `test_designer`, `ui_automation`) — aucun test n'est exécuté.
-L'analyse Gemini est optionnelle (`REAL_AGENTS_ENABLED=true`) et le routage
-reste déterministe. `--record` enregistre le SHA et le snapshot OpenAPI après
+Le plan est **déterministe** (sans LLM) et le routage reste stable.
+`--record` enregistre le SHA et le snapshot OpenAPI après
 validation ; sans cette option, l'état n'est pas modifié. Options : `--repo`,
 `--remote`, `--branch`, `--no-fetch`, `--json`.
 
-Côté Telegram, `/changes` (alias `/change`) affiche les commits, la liste des
-**fichiers modifiés** (statut, zone), un **extrait du diff Git**, le diff OpenAPI,
+Côté Telegram, `/changes` affiche les commits, la liste des
+**fichiers modifiés** (statut, zone), un **extrait du diff lisible** (bloc
+monospace, en-têtes Git masqués), le diff OpenAPI,
 la recommandation et le plan. Trois boutons inline : **Synchroniser la stack de
 test** (lance
 `docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -d --wait`
 puis enregistre `last_sha`, `synced_sha`, le snapshot OpenAPI et la plage
 `pending_change`), **Ignorer pour l'instant** (avance seulement `last_sha`, sans
 rebuild ; la stack reste signalée en retard et la plage en attente est effacée)
-et **📄 Voir le diff complet** (`change:diff:<sha>`). Un clic dont le SHA ne
+et **📄 Voir le diff complet** (`change:diff:<sha>`, un message par fichier). Un clic dont le SHA ne
 correspond plus à la révision courante est refusé.
 
 Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
-cours… » (avec indicateur d'activité) puis l'aperçu. Le **texte libre est
-désactivé** : toute phrase hors commande reçoit un refus explicite et ne crée
-aucune mission.
+cours… » puis l'aperçu ; le message d'attente est édité avec le **temps
+écoulé** et l'avancement des missions (`étape 2/5 (40 %)`). Les commandes sont
+déclarées auprès de Telegram (`setMyCommands`) : taper `/` affiche la liste.
+Le **texte libre est désactivé** : toute phrase hors commande reçoit un refus
+explicite et ne crée aucune mission.
 
 État local (`workspace/change_state.json`) : `last_sha` (référence de
 comparaison), `synced_sha` (dernière stack réellement reconstruite), `openapi`
@@ -254,7 +257,7 @@ Le texte libre est désactivé.
 |---|---|
 | `/start` | Présentation et rappel des commandes |
 | `/help` | Aide |
-| `/changes` (alias `/change`) | Aperçu des changements (commits, fichiers, extrait du diff, OpenAPI, plan) + boutons Synchroniser / Ignorer / Voir le diff complet |
+| `/changes` | Aperçu des changements (commits, fichiers, extrait du diff lisible, OpenAPI, plan) + boutons Synchroniser / Ignorer / Voir le diff complet |
 | `/testchange` | Teste uniquement les changements synchronisés en attente (API, UI ou les deux) ; refuse si la stack est en retard |
 | `/testanalyst` | Mission QA Analyst (analyse et stratégie) |
 | `/testdesign` | Mission Test Designer (conception des cas) |
@@ -327,16 +330,13 @@ une conversation ou un rapport.
 Les agents 1 à 3 disposent d'une implémentation réelle, activée par
 `REAL_AGENTS_ENABLED=true` :
 
-- **QA Analyst** et **Test Designer** : analyse enrichie par Gemini free tier,
-  avec repli déterministe si la clé est absente ou l'appel échoue.
+- **QA Analyst** et **Test Designer** : analyse et conception
+  **déterministes** (Gemini est désactivé).
 - **API Tester** : analyse de l'OpenAPI réel, génération de la collection
   Postman et exécution de sondes HTTP réelles.
 
-Modèle par défaut : `gemini-3.5-flash` (`LLM_MODEL` dans `.env`).
-
-Les réponses `429` et `5xx` du free tier sont retentées (3 tentatives, backoff
-1 s puis 2 s). Si toutes échouent, le repli déterministe s'applique sans
-bloquer la mission.
+Aucun appel LLM n'est effectué ; `GEMINI_API_KEY` et `LLM_MODEL` ne sont plus
+utilisés.
 
 Les sondes sont strictement limitées à la stack de test locale
 (`http://localhost:8002`). Toute autre cible, notamment l'application réelle

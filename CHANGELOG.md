@@ -24,6 +24,38 @@ retard. En cas de doute, mettre à jour les trois.
 
 ---
 
+## [0.12.0] - 2026-12-30 - Lisibilité Telegram, progression et désactivation de Gemini
+
+### Ajouté
+
+- **Autocomplétion Telegram** : les commandes sont déclarées au démarrage
+  (`BotCommand` + `set_my_commands`) ; taper `/` affiche la liste.
+- **Progression de l'attente** : les messages d'attente sont édités toutes les
+  4 s avec le **temps écoulé** et, pour une mission, l'**étape en cours** et le
+  **pourcentage** (`étape 2/5 (40 %)`), calculés depuis les tâches réelles.
+  Un message final indique la durée (`✅ Mission … terminée · 00:42`).
+- **Diff lisible** : rendu HTML dans un bloc monospace `<pre>`, en-têtes Git
+  masqués (`diff --git`, `index`, `---`, `+++`), résumé `+ajoutés −supprimés`
+  par fichier, un message par fichier pour le diff complet, lignes trop
+  longues tronquées et contenu échappé.
+- **Alias `/change` supprimé** : seule la commande `/changes` reste
+  enregistrée (une faute de frappe proche est suggérée).
+
+### Modifié
+
+- **Gemini désactivé** : plus aucun appel LLM dans QA Analyst, Test Designer,
+  API Tester ni dans le plan de changement ; les analyses et plans sont
+  entièrement déterministes. `app/llm/gemini.py` est conservé inutilisé pour
+  référence, et `GEMINI_API_KEY` reste ignorée.
+- Version `0.12.0`.
+
+### Vérifié
+
+- `ruff check .` : aucune erreur.
+- Suite complète : **238 passed**, hors ligne, sans clé.
+
+---
+
 ## [0.11.0] - 2026-12-30 - Commandes Telegram explicites et test des changements
 
 ### Ajouté
