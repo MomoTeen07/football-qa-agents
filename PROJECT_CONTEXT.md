@@ -1,8 +1,8 @@
 # PROJECT_CONTEXT — Football QA Agents
 
 Date du point de reprise : 30 décembre 2026  
-Dernière action terminée : **0.11.0 — commandes Telegram explicites et test des changements** (30 décembre 2026). Le texte libre est désactivé. Telegram expose `/changes` (alias `/change`) avec commits, fichiers, extrait du diff Git, diff OpenAPI et boutons **Synchroniser** / **Ignorer** / **📄 Voir le diff complet** ; `/testchange` teste les changements synchronisés conservés dans `pending_change` ; `/testanalyst`, `/testdesign`, `/testapi`, `/testui`, `/testdevops`, `/testall`, `/testreport` ciblent chaque agent via un `scope` explicite stocké en SQLite. Les commandes de test s'exécutent directement sauf `/testdevops` (`/approve` obligatoire). Suite : **233 passed**, `ruff check .` sans erreur.  
-État global : **phases 1 à 9 terminées ; détecteur de changements (0.10.0) et commandes explicites (0.11.0) livrés**.
+Dernière action terminée : **0.12.0 — lisibilité Telegram, progression et désactivation de Gemini** (30 décembre 2026). Les commandes sont déclarées auprès de Telegram (autocomplétion sur `/`), l'alias `/change` est supprimé. Les messages d'attente sont édités avec le temps écoulé et l'avancement (`étape 2/5 (40 %)`). Les diffs sont rendus en HTML monospace sans en-têtes Git, un message par fichier. **Gemini est désactivé** : QA Analyst, Test Designer, API Tester et le plan de changement sont déterministes, sans aucun appel LLM. Suite : **238 passed**, `ruff check .` sans erreur.  
+État global : **phases 1 à 9 terminées ; détecteur de changements (0.10.0), commandes explicites (0.11.0) et lisibilité Telegram (0.12.0) livrés**.
 > **Point de reprise — lire ceci en premier**
 >
 > - `main` contient les phases 1 à 8, y compris le **test réel du bot
@@ -11,7 +11,7 @@ Dernière action terminée : **0.11.0 — commandes Telegram explicites et test 
 > - Puis :
 >   1. `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
 >   2. `.venv\Scripts\python.exe -m ruff check .` → attendu **All checks passed**
->   3. `.venv\Scripts\python.exe -m pytest` → attendu **`233 passed`**
+>   3. `.venv\Scripts\python.exe -m pytest` → attendu **`238 passed`**
 >   4. `.venv\Scripts\python.exe -m playwright install chromium`
 >   5. démarrer la stack `football-qa-test`, puis `.venv\Scripts\python.exe scripts\run_phase6_mission.py`
 >   6. POC détecteur de changements : `.venv\Scripts\python.exe scripts\detect_changes.py` (aucune exécution de test ; `--record` pour mémoriser après validation) ; côté Telegram : `/changes` puis bouton **Synchroniser la stack de test** ou **Ignorer pour l'instant**
@@ -58,7 +58,7 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
 
 ### Contraintes non négociables
 
-- Aucun LLM payant : free tier uniquement.
+- Aucun LLM : Gemini est désactivé, tout est déterministe.
 - ChatGPT Go n’est pas utilisable via API.
 - Utiliser **Postman**, pas Bruno.
 - Aucune mission automatique, aucun cron, aucune surveillance QA permanente.
@@ -116,9 +116,9 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
   (`%LOCALAPPDATA%\Programs\Python\Python312\python.exe`).
 - `.venv` recréé avec Python 3.12.10 ; dépendances `requirements.txt`
   installées.
-- `.env` complété : **clés Gemini et Telegram disponibles**,
+- `.env` complété : **clé Telegram disponible** (Gemini est désactivé et sa clé ignorée),
   `REAL_AGENTS_ENABLED=true`. Les valeurs ne sont jamais affichées.
-- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **233 passed**.
+- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **238 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l’exécution UI réelle fonctionne.
 - Dépôt Git initialisé sur la branche `main` (commit initial `2a3c929`) ;
@@ -140,14 +140,14 @@ on travaille.**
 | Projet QA | `C:\Users\stgadmin\Desktop\football-qa-agents` | `C:\Users\MAbdo\Desktop\Football\football-qa-agents` |
 | Projet cible `football-qa` | présent (`C:\Users\stgadmin\Desktop\football-qa`) | présent (`C:\Users\MAbdo\Desktop\Football\Football`) |
 | Stack de test Docker | opérationnelle | opérationnelle |
-| `.env` | clés Gemini + Telegram présentes | clés Gemini + Telegram présentes |
+| `.env` | clé Telegram présente | clé Telegram présente |
 | Python | 3.12 avec `.venv` existant | 3.12.10, `.venv` prêt |
-| Tests | 233 après `git pull` sur `main` | **233 passed** |
+| Tests | 233 après `git pull` sur `main` | **238 passed** |
 
 Conséquences :
 
 - Les **deux PC** permettent désormais les missions réelles (sondes API, UI
-  Playwright, Gemini). Le bot Telegram est validé en réel ; seul le refus d’un
+  Playwright). Le bot Telegram est validé en réel ; seul le refus d’un
   **compte non autorisé** reste à rejouer avec un second compte.
 - Les documents `reports/baseline.md` et les preuves historiques mentionnent
   des chemins `stgadmin` : ce sont des traces du PC professionnel, pas une
@@ -172,7 +172,7 @@ git pull --ff-only origin main
 
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m ruff check .   # attendu : All checks passed
-.venv\Scripts\python.exe -m pytest          # attendu : 233 passed
+.venv\Scripts\python.exe -m pytest          # attendu : 238 passed
 .venv\Scripts\python.exe -m playwright install chromium
 ```
 
@@ -815,7 +815,8 @@ Le dépôt `football-qa` est resté propre.
 ## 7. Configuration, secrets et restes à faire
 
 `.env` est présent et ignoré par Git. Il a été **complété le 10 novembre 2026**
-avec les clés Gemini et Telegram. Aucune valeur de secret n’est reproduite
+avec les clés Gemini et Telegram. Depuis la 0.12.0, **Gemini est désactivé** et
+seule la clé Telegram est utilisée. Aucune valeur de secret n’est reproduite
 dans ce document.
 
 État vérifié au moment du point de reprise :
@@ -824,8 +825,8 @@ dans ce document.
 |---|---|
 | `TELEGRAM_ALLOWED_USER_ID` | renseigné dans `.env` (identifiant non reproduit ici) |
 | `TELEGRAM_BOT_TOKEN` | **renseigné** → test réel du bot possible |
-| `GEMINI_API_KEY` | **renseignée** → agents 1 à 3 réellement enrichis |
-| `LLM_MODEL` | `gemini-3.5-flash` |
+| `GEMINI_API_KEY` | présente mais **ignorée** (Gemini désactivé en 0.12.0) |
+| `LLM_MODEL` | non utilisé |
 | `REAL_AGENTS_ENABLED` | `true` |
 | `TEST_API_URL` | `http://localhost:8002` |
 | `TEST_UI_URL` | `http://localhost:5175` |
@@ -869,16 +870,13 @@ Historique utile :
   message d’attente immédiat, 21 `sendChatAction`, réponse finale avec durée.
 - Reste à faire : test d’un **compte non autorisé** en réel (second compte
   Telegram indisponible pendant la session).
-### Configuration Gemini
+### Configuration Gemini — désactivée en 0.12.0
 
-- `GEMINI_API_KEY` est renseignée et `REAL_AGENTS_ENABLED=true` : les agents 1
-  à 3 sont réellement enrichis (constaté sur les missions du 10 novembre 2026).
-- Le free tier peut renvoyer une erreur passagère (429/quota) : le repli
-  déterministe s’applique alors sans bloquer la mission. Ne pas interpréter ce
-  repli comme une anomalie applicative.
-- Ne pas revenir à `gemini-2.5-flash` ni `gemini-2.5-flash-lite` : HTTP 404
-  pour ce compte.
-- Ne jamais exposer la clé dans une URL de rapport, un log ou une preuve.
+- Aucun appel LLM n’est effectué : QA Analyst, Test Designer, API Tester et le
+  plan de changement sont **déterministes**.
+- `GEMINI_API_KEY` peut rester dans `.env` mais n’est plus lue par les agents.
+- Le module `app/llm/gemini.py` est conservé inutilisé pour référence.
+- Ne jamais exposer une clé dans une URL de rapport, un log ou une preuve.
 
 ---
 
@@ -1103,12 +1101,12 @@ allure serve reports\allure-results\<mission_id>
 - Le projet `football-qa-agents` est initialisé en Git sur `main` (commit initial `2a3c929`).
 - Le travail se fait sur **deux PC** : PC professionnel (`stgadmin`) et PC personnel (`MAbdo`, actuel). Les deux disposent désormais du projet cible, des clés et de la stack de test.
 - Le projet cible utilisé sur le PC personnel est `C:\Users\MAbdo\Desktop\Football\Football` (dépôt `Football`, `main` = V3), voisin de `football-qa-agents`. `Football-project\MyFinalProject` reste à ne pas utiliser.
-- `.env` contient les clés Gemini et Telegram et `REAL_AGENTS_ENABLED=true` ; ne jamais afficher ces valeurs.
+- `.env` contient la clé Telegram et `REAL_AGENTS_ENABLED=true` ; ne jamais afficher ces valeurs.
 - Les agents 4 et 5 (API Automation, UI Automation) sont réels et validés **en réel** (27/27 API, 11/11 UI, 0 anomalie, mission `7e30889c18cd`).
 - Les agents 6 (DevOps) et 7 (reporter) sont réels depuis la phase 7. Le DevOps ne pousse jamais sur `main`, ne force jamais un push et ne fusionne jamais : il ouvre une PR. Le mode préparation est le comportement par défaut.
 - Les résultats Allure 2 sont standards et autonomes ; la CLI Allure n’est qu’un rendu HTML optionnel. Ne jamais déclarer un résultat Allure sans preuve réelle.
 - Chromium est installé sur le PC personnel ; l’agent UI y exécute réellement Playwright.
-- Les agents 1 à 3 dépendent du free tier Gemini : une erreur passagère (quota/429) déclenche le repli déterministe sans bloquer la mission ni créer d’anomalie.
+- Les agents 1 à 3 sont **déterministes** : Gemini est désactivé (0.12.0).
 - Le bot Telegram est validé en réel (10 novembre 2026) ; le test d’un compte non autorisé reste à rejouer avec un second compte. Le jeton est masqué dans les logs par `SecretRedactionFilter`.
 - Les rapports et preuves de mission sont **locaux** (`reports/missions/`, `workspace/missions/`) et ignorés par Git : leur absence après un clone est normale.
 - Le **bureau virtuel** (`office/`) est strictement en **lecture seule** : il lit le store SQLite et l’`EventBus`, n’écrit rien, ne crée et ne lance aucune mission. Il refuse toute interface non locale (seuls `127.0.0.1`, `localhost` et `::1` sont acceptés).
@@ -1120,8 +1118,8 @@ allure serve reports\allure-results\<mission_id>
 ## 11. Résumé en une phrase
 
 Le socle QA local (baseline, isolation, Manager, gateway Telegram, rapports,
-approbation, annulation), la phase 5 (agents 1 à 3 réels avec Gemini
-`gemini-3.5-flash`, collection Postman, sondes API limitées à `localhost:8002`),
+approbation, annulation), la phase 5 (agents 1 à 3 réels, déterministes sans
+LLM, collection Postman, sondes API limitées à `localhost:8002`),
 la phase 6 (agents 4 et 5 : suite pytest API et scénarios Playwright), la
 phase 7 (agent DevOps branche + PR, reporting Markdown/JSON et Allure 2) et la
 phase 8 (bureau virtuel isométrique en lecture seule, huit personnages,

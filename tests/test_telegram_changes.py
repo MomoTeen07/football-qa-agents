@@ -31,10 +31,22 @@ class FakeMessage:
         self.text = text
         self.replies: list[str] = []
         self.markups: list[object] = []
+        self.parse_modes: list[str | None] = []
+        self.edits: list[str] = []
 
-    async def reply_text(self, text: str, reply_markup=None) -> None:
+    async def reply_text(
+        self,
+        text: str,
+        reply_markup=None,
+        parse_mode: str | None = None,
+    ) -> None:
         self.replies.append(text)
         self.markups.append(reply_markup)
+        self.parse_modes.append(parse_mode)
+
+    async def edit_text(self, text: str, **kwargs: object) -> "FakeMessage":
+        self.edits.append(text)
+        return self
 
 
 class FakeUser:
@@ -467,8 +479,8 @@ def test_application_registers_changes_command_and_callback_handler(
         for command in handler.commands
     }
     assert "changes" in commands
+    assert "change" not in commands
     for expected in (
-        "change",
         "testchange",
         "testanalyst",
         "testdesign",
@@ -480,6 +492,28 @@ def test_application_registers_changes_command_and_callback_handler(
     ):
         assert expected in commands
     assert any(isinstance(handler, CallbackQueryHandler) for handler in handlers)
+
+
+@pytest.mark.asyncio
+async def test_post_init_registers_commands_for_autocomplete(
+    tmp_path: Path,
+) -> None:
+    gateway, _, _ = make_gateway(tmp_path, FakeDetector(change_report()))
+    registered: list[list[object]] = []
+
+    class FakeBot:
+        async def set_my_commands(self, commands: list[object]) -> None:
+            registered.append(commands)
+
+    fake_application = SimpleNamespace(bot=FakeBot())
+    await gateway._post_init(fake_application)  # type: ignore[arg-type]
+
+    assert len(registered) == 1
+    commands = [command.command for command in registered[0]]
+    assert "changes" in commands
+    assert "testchange" in commands
+    assert "change" not in commands
+    assert "testapi" in commands
 
 
 def test_clean_analysis_text_removes_markdown_and_adds_bullets() -> None:
@@ -559,7 +593,126 @@ async def test_callback_diff_sends_full_diff(tmp_path: Path) -> None:
     reply = update.effective_message.replies[-1]
     assert "📄 Diff complet" in reply
     assert "+ sort = goals | assists" in reply
+    assert "<pre>" in reply
+    assert "diff --git" not in reply
+    assert update.effective_message.parse_modes[-1] == "HTML"
     assert detector.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_full_diff_hides_git_headers_and_splits_per_file(
+    tmp_path: Path,
+) -> None:
+    diff = (
+        "diff --git a/backend/app/api/football.py b/backend/app/api/football.py\n"
+        "index 92ee8f3..c784aa8 100644\n"
+        "--- a/backend/app/api/football.py\n"
+        "+++ b/backend/app/api/football.py\n"
+        "@@ -20,4 +20,6 @@ from app.services.football_service import (\n"
+        " router = APIRouter(prefix=\"/api/football\")\n"
+        "+# Demo\n"
+        "+\n"
+        " MatchStatus = Literal[\n"
+        "diff --git a/README.md b/README.md\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/README.md\n"
+        "+++ b/README.md\n"
+        "@@ -1 +1 @@\n"
+        "-ancien\n"
+        "+nouveau\n"
+    )
+    report = make_report(
+        files=[
+            FileChange("M", "backend/app/api/football.py", "api"),
+            FileChange("M", "README.md", "docs"),
+        ],
+        diff=diff,
+    )
+    detector = FakeDetector(report)
+    gateway, _, _ = make_gateway(tmp_path, detector)
+    update = FakeUpdate(data=f"change:diff:{HEAD[:12]}")
+
+    await gateway._change_callback(update, None)  # type: ignore[arg-type]
+
+    replies = update.effective_message.replies
+    assert len(replies) == 2
+    assert "backend/app/api/football.py" in replies[0]
+    assert "+1 −0" in replies[0] or "+2 −0" in replies[0]
+    assert "README.md" in replies[1]
+    assert "−1" in replies[1] or "-1" in replies[1]
+    combined = "\n".join(replies)
+    assert "diff --git" not in combined
+    assert "index 92ee8f3" not in combined
+    assert "--- a/backend" not in combined
+    assert "+++ b/backend" not in combined
+    assert "@@ -20,4 +20,6 @@" in combined
+    assert "+# Demo" in combined
+    assert "-ancien" in combined
+    assert "+nouveau" in combined
+    assert all(mode == "HTML" for mode in update.effective_message.parse_modes)
+
+
+def test_diff_preview_escapes_html_and_hides_git_headers() -> None:
+    from app.telegram.gateway import _render_diff_preview
+
+    diff = (
+        "diff --git a/app.py b/app.py\n"
+        "index 111..222 100644\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-x = 1 < 2\n"
+        "+x = 3 < 4 & y\n"
+    )
+
+    rendered = _render_diff_preview(diff)
+
+    assert "<pre>" in rendered and "</pre>" in rendered
+    assert "diff --git" not in rendered
+    assert "index 111" not in rendered
+    assert "-x = 1 &lt; 2" in rendered
+    assert "+x = 3 &lt; 4 &amp; y" in rendered
+
+
+def test_progress_text_shows_step_percentage_and_elapsed() -> None:
+    from app.telegram.gateway import _format_elapsed, _progress_text
+
+    assert _format_elapsed(75) == "01:15"
+    assert _format_elapsed(3725) == "1:02:05"
+    text = _progress_text(
+        "mission-1",
+        75,
+        (2, 5, "api_tester"),
+        office_url="http://127.0.0.1:5180",
+    )
+    assert "étape 2/5 (40 %)" in text
+    assert "Temps écoulé : 01:15" in text
+    assert "api_tester" in text
+    assert "http://127.0.0.1:5180/?mission_id=mission-1" in text
+
+
+def test_progress_text_marks_finalization_before_100_percent() -> None:
+    from app.telegram.gateway import _progress_text
+
+    text = _progress_text("mission-1", 30, (5, 5, None))
+    assert "étape 5/5 (99 %)" in text
+    assert "Temps écoulé : 00:30" in text
+
+
+def test_split_html_chunks_keeps_pre_blocks_balanced() -> None:
+    from app.telegram.gateway import _split_html_chunks
+
+    text = "intro\n<pre>" + "\n".join(f"+ ligne {i}" for i in range(50)) + "</pre>"
+    chunks = _split_html_chunks(text, limit=120)
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert len(chunk) <= 120
+        assert chunk.count("<pre>") == chunk.count("</pre>")
+    rebuilt = "\n".join(
+        chunk.removeprefix("<pre>").removesuffix("</pre>") for chunk in chunks
+    )
+    assert all(f"+ ligne {i}" in rebuilt for i in range(50))
 
 
 @pytest.mark.asyncio

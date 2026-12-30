@@ -7,10 +7,11 @@
 ![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C?logo=langchain&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT-3DA639)
 
-> **Statut : 0.11.x — fonctionnel et durci, utilisé en local.**
+> **Statut : 0.12.0 — fonctionnel et durci, utilisé en local.**
 > Les 9 phases de construction sont terminées ; le détecteur de changements
-> (0.10.0) et les commandes Telegram explicites par agent (0.11.0) sont
-> disponibles. Le système n'est pas déployé publiquement et
+> (0.10.0), les commandes Telegram explicites par agent (0.11.0) et la
+> lisibilité Telegram (0.12.0 : autocomplétion, progression, diff lisible,
+> Gemini désactivé) sont disponibles. Le système n'est pas déployé publiquement et
 > nécessite un environnement local (voir **Limites**).
 > Points ouverts : [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -53,7 +54,7 @@ Vue simplifiée : 7 agents spécialisés autour d'un manager. Le code de chaque 
 
 ## Ce qui est réellement vérifié
 
-- **233 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
+- **238 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
   sécurité, bureau virtuel, agents, détecteur de changements, commandes Telegram, cohérence documentaire. Ce chiffre ne décrit **pas** les
   tests générés pour l'application cible.
 - **CI** : `ruff check` puis `pytest` sur chaque pull request et sur `main`, Python 3.12,
@@ -84,7 +85,7 @@ copy .env.example .env
 docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -d --wait
 ```
 
-Commandes détaillées, configuration des clés Gemini et Telegram, missions par phase et
+Commandes détaillées, configuration Telegram, missions par phase et
 dépannage : [`docs/GUIDE.md`](docs/GUIDE.md).
 
 ## Détecteur de changements (POC)
@@ -99,25 +100,28 @@ et propose un plan de tests, sans l'exécuter :
 
 - Lecture seule sur le dépôt cible (`git fetch` sans modification de l'arbre).
 - N'exécute aucun test et ne crée aucune mission automatique.
-- Plan déterministe (zones API/UI + diff OpenAPI) ; Gemini enrichit la synthèse
-  si activé, avec repli silencieux.
-- Côté Telegram : `/changes` (alias `/change`) affiche commits, **fichiers
-  modifiés**, **extrait du diff Git**, diff OpenAPI, recommandation et plan,
+- Plan déterministe (zones API/UI + diff OpenAPI), sans LLM.
+- Côté Telegram : `/changes` affiche commits, **fichiers
+  modifiés**, **extrait du diff lisible** (bloc monospace, en-têtes Git
+  masqués), diff OpenAPI, recommandation et plan,
   avec les boutons **Synchroniser la stack de test**, **Ignorer pour l'instant**
-  et **📄 Voir le diff complet**.
+  et **📄 Voir le diff complet** (un message par fichier).
 - Après synchronisation, `/testchange` teste uniquement les changements
   détectés (API, UI ou les deux) ; `/testapi`, `/testui`, `/testall`,
   `/testanalyst`, `/testdesign`, `/testreport` et `/testdevops` ciblent chaque
   agent. Le texte libre est désactivé et ne crée aucune mission.
 - Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
-  cours… » (puis l'aperçu). Une commande inconnue proche est suggérée
-  (`/changez` → `/change` ou `/changes`).
+  cours… » puis l'aperçu. Les messages d'attente sont édités avec le **temps
+  écoulé** et, pour une mission, l'**étape en cours** (`étape 2/5 (40 %)`).
+  Une commande inconnue proche est suggérée (`/changez` → `/changes`).
+- Les commandes sont déclarées auprès de Telegram (`setMyCommands`) : taper
+  `/` affiche la liste des commandes disponibles.
 
 ## Commandes Telegram
 
 | Commande | Rôle |
 |---|---|
-| `/changes` (alias `/change`) | Aperçu des changements (fichiers + extrait du diff + OpenAPI) et boutons Synchroniser / Ignorer / Voir le diff complet |
+| `/changes` | Aperçu des changements (fichiers + extrait du diff + OpenAPI) et boutons Synchroniser / Ignorer / Voir le diff complet |
 | `/testchange` | Teste uniquement les changements synchronisés en attente (API, UI ou les deux) |
 | `/testanalyst`, `/testdesign` | QA Analyst / Test Designer |
 | `/testapi` | API Tester + API Automation (s'exécute directement) |
@@ -134,7 +138,7 @@ explicite et ne crée aucune mission.
 
 ```text
 app/          manager, planificateur, agents, outils, sécurité
-app/llm/      client LLM avec repli déterministe hors ligne
+app/llm/      ancien client LLM (désactivé, conservé pour référence)
 app/tools/    sondes API, suites générées, Allure, DevOps, détecteur de changements
 office/       bureau virtuel 2D (HTML/CSS/JS, sans build)
 infra/        stack Docker de test isolée
@@ -158,8 +162,8 @@ workspace/    espaces de travail par mission
   depuis un dossier voisin (`../../Football`), absent du dépôt public. C'est le premier point
   de la feuille de route.
 - Le système est conçu pour un **usage local mono-utilisateur**, pas pour un déploiement partagé.
-- Sans clé LLM, les agents basculent sur un **repli déterministe** : les tests passent, mais
-  l'analyse n'est plus enrichie.
+- **Aucun LLM** : Gemini est désactivé ; toutes les analyses et tous les plans
+  sont déterministes et fonctionnent hors ligne, sans clé.
 - L'application cible utilisée pendant le développement est [`football-qa`](https://github.com/MomoTeen07/football-qa).
 
 ## Licence
