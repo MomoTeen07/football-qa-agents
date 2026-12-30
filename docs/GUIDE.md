@@ -19,8 +19,9 @@ Système multi-agents QA pour tester l'application locale `football-qa`.
 - Toute modification doit aussi mettre à jour **`README.md`** et
   **`PROJECT_CONTEXT.md`**. Une PR n'est pas terminée si l'un des trois fichiers
   est en retard.
-- Dernière entrée publiée : **0.12.0 — Lisibilité Telegram, progression et
-  désactivation de Gemini** (30 décembre 2026). Phase 9 terminée ; rapport final :
+- Dernière entrée publiée : **0.13.0 — Bureau virtuel enrichi et image live
+  Telegram** (30 décembre 2026). Phase 8 consolidée : rapports lisibles, image
+  live pendant les missions, filtres et plein écran. Phase 9 terminée ; rapport final :
   `reports/phase-9-hardening.md`.
 
 ## Intégration continue
@@ -55,7 +56,7 @@ tests/                Tests du système multi-agents
 - `.env` complété : **clé Telegram disponible**,
   `REAL_AGENTS_ENABLED=true` → agents réels actifs. Les valeurs ne sont
   jamais affichées ni versionnées.
-- `.venv\Scripts\python.exe -m pytest` → **238 passed**.
+- `.venv\Scripts\python.exe -m pytest` → **242 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l'exécution UI réelle est possible.
 - Projet cible `football-qa` présent à côté du projet QA
@@ -79,7 +80,7 @@ régression : il faut d'abord identifier la machine.
 | Projet cible `football-qa` | présent | présent |
 | Stack de test Docker | opérationnelle | opérationnelle |
 | Clés Telegram | présente dans `.env` | présente dans `.env` |
-| Tests unitaires | à jour après `git pull` sur `main` | **238 passed** |
+| Tests unitaires | à jour après `git pull` sur `main` | **242 passed** |
 
 Les deux PC permettent désormais les missions réelles. Sur le PC personnel, le
 projet cible est une copie de travail du dépôt `Football` ; en cas de
@@ -483,8 +484,26 @@ aucune mission et n'écrit aucune preuve.
 - **Fiche agent** : un clic sur un personnage (ou la liste « Agents ») ouvre le
   rôle, le département, la tâche courante, les tâches, le dernier résultat et
   l'historique d'événements.
-- **Vues** : Bureau, Missions, Agents et Rapports. Les chemins de rapports et
-  de résultats Allure peuvent être copiés depuis le panneau.
+- **Vues** : Bureau, Missions, Agents et Rapports.
+  - **Bureau** : périmètre de la mission, étape en cours, **temps écoulé**,
+    et carte des **changements en attente** (`pending_change`).
+  - **Missions** : filtres (Toutes / En cours / Terminées / Échec-annulée) et
+    bouton **Dernière** pour suivre la mission la plus récente.
+  - **Rapports** : **aperçu HTML du rapport Markdown** directement dans le
+    panneau, bouton **Ouvrir dans un onglet** (`/report/<id>`) et copie des
+    chemins.
+  - **Plein écran** : bouton dédié dans la barre de la scène (navigateur).
+- **Image live Telegram** : pendant `/testapi`, `/testui`, `/testall`,
+  `/testchange`, `/testanalyst`, `/testdesign` et `/approve`, le bot envoie une
+  capture du bureau puis remplace la photo toutes les **2,5 s** (JPEG, légende
+  avec étape, %, temps écoulé). Le navigateur headless est réutilisé pour la
+  durée de la mission ; le serveur du bureau est démarré automatiquement sur la
+  boucle locale s'il ne tourne pas déjà. Réglages : `OFFICE_LIVE_IMAGE=true`,
+  `OFFICE_IMAGE_INTERVAL_SECONDS=2.5`. En cas d'échec (Playwright, Telegram),
+  le message texte de progression reste seul et la mission n'est pas bloquée.
+- **Fin de mission** : le résultat Telegram n'affiche plus le chemin `.md`
+  cliquable (bloc `<code>`) et propose **Ouvrir le rapport** vers
+  `http://127.0.0.1:5180/report/<id>`.
 - **Sobriété** : une seule bulle par agent, quatre au maximum, animations
   limitées et aucune ressource externe. Sans mission, les huit agents restent
   disponibles et silencieux ; une veille de 5 s charge la mission dès qu'elle
@@ -505,8 +524,10 @@ Endpoints locaux :
 | Route | Rôle |
 |---|---|
 | `/` | Bureau isométrique |
-| `/api/state?mission_id=<id>` | Instantané complet (mission, agents, tâches, événements, Allure) |
+| `/api/state?mission_id=<id>` | Instantané complet (mission, scope, agents, tâches, événements, Allure, `pending_change`) |
 | `/api/missions` | Missions récentes |
+| `/api/report?mission_id=<id>` | Rapport Markdown rendu en HTML (JSON, expurgé des secrets) |
+| `/report/<mission_id>` | Page HTML lisible du rapport Markdown |
 | `/events?mission_id=<id>` | Flux SSE `snapshot` + `office` |
 
 Garanties vérifiées par `tests/test_office.py` : les dépendances réelles

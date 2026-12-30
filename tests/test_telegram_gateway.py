@@ -29,7 +29,7 @@ class FakeMessage:
         self.text = text
         self.replies: list[str] = []
 
-    async def reply_text(self, text: str) -> None:
+    async def reply_text(self, text: str, **kwargs: object) -> None:
         self.replies.append(text)
 
 
@@ -433,6 +433,70 @@ async def test_typing_loop_edits_progress_with_step_and_elapsed(
     assert "étape 1/2 (50 %)" in message.edits[0]
     assert "api_automation" in message.edits[0]
     assert "Temps écoulé :" in message.edits[0]
+
+
+@pytest.mark.asyncio
+async def test_live_image_loop_sends_and_edits_office_photo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeCapturer:
+        instances: list["FakeCapturer"] = []
+
+        def __init__(self, url: str) -> None:
+            self.url = url
+            self.started = False
+            self.closed = False
+            FakeCapturer.instances.append(self)
+
+        def start(self) -> None:
+            self.started = True
+
+        def capture(self) -> bytes:
+            return b"\xff\xd8fake-jpeg"
+
+        def close(self) -> None:
+            self.closed = True
+
+    class PhotoBot(FakeBot):
+        def __init__(self) -> None:
+            super().__init__()
+            self.photos: list[dict] = []
+            self.edits: list[dict] = []
+
+        async def send_photo(self, **kwargs: object) -> object:
+            self.photos.append(kwargs)
+            return SimpleNamespace(message_id=77)
+
+        async def edit_message_media(self, **kwargs: object) -> None:
+            self.edits.append(kwargs)
+
+    monkeypatch.setattr(gateway_module, "OfficeCapturer", FakeCapturer)
+    mission = Mission(instruction="Test API de l'application (/testapi)")
+    manager = FakeManager(mission)
+    gateway = make_gateway(tmp_path, manager)
+    gateway.settings.office_image_interval_seconds = 0.5
+    gateway._ensure_office_server = lambda manager: None  # type: ignore[method-assign]
+    update = FakeUpdateWithChat()
+    update.bot = PhotoBot()
+
+    task = asyncio.create_task(
+        gateway._live_image_loop(  # type: ignore[arg-type]
+            update, mission.id, 0.0
+        )
+    )
+    await asyncio.sleep(0.9)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert FakeCapturer.instances
+    capturer = FakeCapturer.instances[0]
+    assert f"mission_id={mission.id}" in capturer.url
+    assert capturer.started and capturer.closed
+    assert len(update.bot.photos) == 1
+    assert "Temps écoulé :" in update.bot.photos[0]["caption"]
+    assert update.bot.edits
+    assert update.bot.edits[0]["message_id"] == 77
 
 
 @pytest.mark.asyncio

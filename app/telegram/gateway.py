@@ -8,13 +8,22 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputFile,
+    InputMediaPhoto,
+    Update,
+)
 from telegram.constants import ChatAction
-from telegram.error import InvalidToken
+from telegram.error import InvalidToken, RetryAfter
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -26,8 +35,10 @@ from telegram.ext import (
     filters,
 )
 
-from app.config import Settings, get_settings
+from app.config import PROJECT_ROOT, Settings, get_settings
 from app.domain.models import Mission, MissionStatus
+from app.office.capture import OfficeCapturer
+from app.office.server import create_server
 from app.orchestrator.change_plan import (
     RECOMMENDATION_LABELS,
     RECOMMENDATION_NO_CHANGES,
@@ -43,7 +54,7 @@ from app.orchestrator.planner import (
     SCOPE_DEVOPS,
     SCOPE_UI,
 )
-from app.security import ensure_within, validate_mission_id
+from app.security import ensure_within, known_secrets, validate_mission_id
 from app.telegram.auth import DENIED_MESSAGE, is_allowed
 from app.tools.change_detector import (
     ChangeDetectionError,
@@ -243,6 +254,7 @@ class TelegramGateway:
         )
         self._run_lock = asyncio.Lock()
         self._sync_lock = asyncio.Lock()
+        self._office_server = None
 
     # ------------------------------------------------------------------
     # Construction de l'application
@@ -436,7 +448,9 @@ class TelegramGateway:
                 mission,
                 "Mission approuvée",
                 duration_s=duration_s,
+                office_url=self.settings.office_url,
             ),
+            parse_mode="HTML",
         )
 
     async def _stop(
@@ -572,7 +586,12 @@ class TelegramGateway:
         )
         await self._reply(
             update,
-            _mission_result_text(mission, duration_s=duration_s),
+            _mission_result_text(
+                mission,
+                duration_s=duration_s,
+                office_url=self.settings.office_url,
+            ),
+            parse_mode="HTML",
         )
 
     async def _testchange(
@@ -677,10 +696,14 @@ class TelegramGateway:
             cleared = await asyncio.to_thread(
                 clear_pending_change, self.settings, head_sha=pending_head
             )
-        result_text = _mission_result_text(mission, duration_s=duration_s)
+        result_text = _mission_result_text(
+            mission,
+            duration_s=duration_s,
+            office_url=self.settings.office_url,
+        )
         if cleared:
             result_text += "\n✅ Changements marqués comme testés."
-        await self._reply(update, result_text)
+        await self._reply(update, result_text, parse_mode="HTML")
 
     async def _testreport(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -996,12 +1019,17 @@ class TelegramGateway:
                 started=started,
             )
         )
+        image_task = asyncio.create_task(
+            self._live_image_loop(update, mission_id, started)
+        )
         try:
             mission = await self._run_mission(mission_id, approved=approved)
         finally:
-            typing_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await typing_task
+            for task in (typing_task, image_task):
+                task.cancel()
+            for task in (typing_task, image_task):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         elapsed = time.monotonic() - started
         await self._finish_status_message(
             message,
@@ -1084,6 +1112,117 @@ class TelegramGateway:
             elif value == "running" and running_agent is None:
                 running_agent = getattr(task, "agent", None)
         return (done, total, running_agent)
+
+    def _ensure_office_server(self, manager: Manager) -> None:
+        """Démarre le bureau local si aucun serveur n'écoute déjà."""
+        if self._office_server is not None:
+            return
+        parsed = urlsplit(self.settings.office_url or "http://127.0.0.1:5180")
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 5180
+        try:
+            server = create_server(
+                manager.store,
+                host=host,
+                port=port,
+                static_dir=PROJECT_ROOT / "office",
+                allure_root=self.settings.allure_results_dir,
+                reports_dir=self.settings.reports_dir,
+                secrets=known_secrets(self.settings),
+            )
+        except OSError:
+            # Un serveur du bureau écoute déjà (lancé par run_office.py).
+            return
+        thread = threading.Thread(
+            target=server.serve_forever,
+            daemon=True,
+            name="office-http",
+        )
+        thread.start()
+        self._office_server = server
+
+    async def _live_image_loop(
+        self,
+        update: Update,
+        mission_id: str,
+        started: float,
+    ) -> None:
+        """Envoie puis rafraîchit une capture du bureau pendant la mission."""
+        if not self.settings.office_live_image:
+            return
+        get_bot = getattr(update, "get_bot", None)
+        bot = get_bot() if callable(get_bot) else None
+        chat_id = getattr(update.effective_message, "chat_id", None)
+        if bot is None or chat_id is None:
+            return
+        if not hasattr(bot, "send_photo") or not hasattr(
+            bot, "edit_message_media"
+        ):
+            return
+        try:
+            manager = await asyncio.to_thread(self.managers.get)
+            await asyncio.to_thread(self._ensure_office_server, manager)
+        except Exception:
+            logger.debug("Serveur du bureau virtuel indisponible.")
+            return
+
+        base_url = (self.settings.office_url or "").strip().rstrip("/")
+        if not base_url:
+            return
+        url = f"{base_url}/?mission_id={mission_id}"
+        loop = asyncio.get_running_loop()
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="office-shot")
+        capturer = OfficeCapturer(url)
+        photo_message = None
+        interval = max(0.5, float(self.settings.office_image_interval_seconds))
+        try:
+            await loop.run_in_executor(executor, capturer.start)
+            while True:
+                try:
+                    photo = await loop.run_in_executor(executor, capturer.capture)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.debug("Capture du bureau virtuel indisponible.")
+                    return
+                progress = await self._mission_progress(mission_id)
+                caption = _progress_text(
+                    mission_id,
+                    time.monotonic() - started,
+                    progress,
+                    office_url=self.settings.office_url,
+                )
+                try:
+                    media = InputFile(photo, filename="office.jpg")
+                    if photo_message is None:
+                        photo_message = await bot.send_photo(
+                            chat_id=chat_id,
+                            photo=media,
+                            caption=caption,
+                        )
+                    else:
+                        await bot.edit_message_media(
+                            chat_id=chat_id,
+                            message_id=photo_message.message_id,
+                            media=InputMediaPhoto(media=media, caption=caption),
+                        )
+                except RetryAfter as exc:
+                    await asyncio.sleep(float(exc.retry_after))
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.debug("Photo du bureau virtuel indisponible.")
+                    return
+                await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("Bureau virtuel en direct indisponible.")
+        finally:
+            with contextlib.suppress(Exception):
+                await loop.run_in_executor(executor, capturer.close)
+            executor.shutdown(wait=False)
 
     async def _finish_status_message(
         self,
@@ -1259,18 +1398,35 @@ def _waiting_text(
     return _with_office_link(text, mission_id, office_url=office_url)
 
 
+def _office_report_link(office_url: str, mission_id: str) -> str:
+    base = (office_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    return f"{base}/report/{mission_id}"
+
+
 def _mission_result_text(
     mission: Mission,
     title: str | None = None,
     *,
     duration_s: float | None = None,
+    office_url: str = "",
 ) -> str:
-    lines = [title or "Mission exécutée", f"ID : {mission.id}"]
-    lines.append(f"Statut : {mission.status.value}")
+    lines = [
+        f"<b>{_esc(title or 'Mission exécutée')}</b>",
+        f"ID : <code>{_esc(mission.id)}</code>",
+        f"Statut : {_esc(mission.status.value)}",
+    ]
     if duration_s is not None:
         lines.append(f"Durée : {duration_s:.0f} s")
     if mission.report_path:
-        lines.append(f"Rapport : {mission.report_path}")
+        lines.append(f"Rapport : <code>{_esc(mission.report_path)}</code>")
+        report_link = _office_report_link(office_url, mission.id)
+        if report_link:
+            lines.append(
+                f'📄 <a href="{html.escape(report_link, quote=True)}">'
+                "Ouvrir le rapport</a>"
+            )
     return "\n".join(lines)
 
 

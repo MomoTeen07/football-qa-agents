@@ -25,7 +25,19 @@ let handoffQueue = Promise.resolve();
 let handoffPending = 0;
 let sideScrollKey = "";
 let missionWatcher = null;
+let missionFilter = "all";
+let reportHtml = null;
+let reportError = null;
+let reportLoading = false;
 const activeBubbles = [];
+const SCOPE_LABELS = {
+  analyst: "Analyse",
+  design: "Conception",
+  api: "API",
+  ui: "UI",
+  devops: "DevOps",
+  all: "API + UI",
+};
 
 /* ------------------------------------------------------------------ */
 /* Utilitaires                                                         */
@@ -137,6 +149,71 @@ async function fetchMissions() {
   }
 }
 
+async function fetchReport() {
+  const missionId = state?.mission?.id || currentMissionId;
+  if (!missionId) {
+    reportHtml = null;
+    reportError = null;
+    return;
+  }
+  reportLoading = true;
+  reportError = null;
+  if (panelView === "reports") renderSide();
+  try {
+    const response = await fetch(
+      `/api/report?mission_id=${encodeURIComponent(missionId)}`,
+      { cache: "no-store" },
+    );
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
+    const payload = await response.json();
+    if (state?.mission?.id === missionId) {
+      reportHtml = payload.html || "";
+      reportError = null;
+    }
+  } catch (error) {
+    if (state?.mission?.id === missionId) {
+      reportHtml = null;
+      reportError =
+        error.status === 404
+          ? "Aucun rapport Markdown enregistré pour cette mission."
+          : "Rapport indisponible pour le moment.";
+    }
+  } finally {
+    reportLoading = false;
+    if (panelView === "reports") renderSide();
+  }
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function tickElapsed() {
+  const nodes = document.querySelectorAll("[data-elapsed-start]");
+  const now = Date.now();
+  for (const node of nodes) {
+    const start = Date.parse(node.dataset.elapsedStart);
+    if (Number.isNaN(start)) continue;
+    const end = node.dataset.elapsedEnd
+      ? Date.parse(node.dataset.elapsedEnd)
+      : now;
+    const stop = Number.isNaN(end) || !node.dataset.elapsedEnd ? now : end;
+    node.textContent = formatDuration((stop - start) / 1000);
+  }
+  window.setTimeout(tickElapsed, 1000);
+}
+
 function applyState(data, { reset = false } = {}) {
   const changed = reset || !state || state.mission?.id !== data.mission?.id;
   state = data;
@@ -153,6 +230,9 @@ function applyState(data, { reset = false } = {}) {
     if (currentMissionId) url.searchParams.set("mission_id", currentMissionId);
     else url.searchParams.delete("mission_id");
     window.history.replaceState(null, "", url);
+    reportHtml = null;
+    reportError = null;
+    if (panelView === "reports") fetchReport();
   }
   renderAll();
   if (changed) fetchMissions();
@@ -557,21 +637,42 @@ function overviewMarkup() {
       </div>
     </section>`;
 
+  const scope = mission.scope || "—";
+  const scopeLabel = SCOPE_LABELS[mission.scope] || scope;
+  const elapsedEnd = ["completed", "failed", "cancelled"].includes(
+    mission.status,
+  )
+    ? mission.updated_at || ""
+    : "";
+  const runningTask = (state.tasks || []).find(
+    (task) => task.status === "running",
+  );
   const missionCard = `
     <section class="card">
       <div class="card-head">
         <span class="eyebrow">Mission courante</span>
-        <span class="badge" data-status="${missionStatusTone(mission.status)}">${esc(mission.status_label)}</span>
+        <span class="badge-row">
+          <span class="badge scope-badge">Périmètre : ${esc(scopeLabel)}</span>
+          <span class="badge" data-status="${missionStatusTone(mission.status)}">${esc(mission.status_label)}</span>
+        </span>
       </div>
       <div class="mission-id">#${esc(mission.id)}</div>
       <p class="mission-instruction">${esc(mission.instruction)}</p>
       <div class="progress"><i style="width:${mission.progress}%"></i></div>
       <div class="progress-meta">
         <span>${mission.tasks_done}/${mission.tasks_total} tâches</span>
+        <span>⏱ <span data-elapsed-start="${esc(mission.created_at || "")}" data-elapsed-end="${esc(elapsedEnd)}">--:--</span></span>
         <span>${mission.progress}%</span>
       </div>
+      ${
+        runningTask
+          ? `<div class="next-step" style="margin-top:10px"><b>Étape en cours</b>${esc(runningTask.title)} · ${esc(runningTask.agent)}</div>`
+          : ""
+      }
       ${mission.requires_approval ? `<div class="next-step" style="margin-top:10px"><b>Approbation requise</b>${esc(mission.approval_reason || "Validation explicite nécessaire.")}</div>` : ""}
     </section>`;
+
+  const pending = pendingChangeMarkup();
 
   const feed = state.events.slice(-12).reverse();
   const activity = `
@@ -584,7 +685,35 @@ function overviewMarkup() {
 
   const kpi = kpiMarkup();
 
-  return team + missionCard + kpi + activity + nextStepMarkup();
+  return team + missionCard + pending + kpi + activity + nextStepMarkup();
+}
+
+function pendingChangeMarkup() {
+  const pending = state?.pending_change;
+  if (!pending) return "";
+  const base = String(pending.base_sha || "aucune").slice(0, 10);
+  const head = String(pending.head_sha || "inconnue").slice(0, 10);
+  const zones = [];
+  if (pending.api) zones.push("API");
+  if (pending.ui) zones.push("UI");
+  const files = pending.files || [];
+  return `
+    <section class="card">
+      <div class="card-head">
+        <span class="eyebrow">Changements à tester</span>
+        <span class="badge scope-badge">${esc(zones.join(" + ") || "docs")}</span>
+      </div>
+      <div class="mission-id">${esc(base)} → ${esc(head)}</div>
+      <p class="mission-instruction">${files.length} fichier(s) concerné(s). Lancer /testchange sur Telegram pour tester cette plage.</p>
+      ${
+        files.length
+          ? `<ul class="pending-files">${files
+              .slice(0, 6)
+              .map((file) => `<li><code>${esc(file)}</code></li>`)
+              .join("")}</ul>`
+          : ""
+      }
+    </section>`;
 }
 
 function kpiMarkup() {
@@ -667,8 +796,22 @@ function feedRowMarkup(event) {
 }
 
 function missionsMarkup() {
-  const rows = missions.length
-    ? missions.map((mission) => `
+  const filters = [
+    ["all", "Toutes"],
+    ["running", "En cours"],
+    ["completed", "Terminées"],
+    ["problem", "Échec / annulée"],
+  ];
+  const filtered = missions.filter((mission) => {
+    if (missionFilter === "all") return true;
+    if (missionFilter === "running") {
+      return !["completed", "failed", "cancelled"].includes(mission.status);
+    }
+    if (missionFilter === "completed") return mission.status === "completed";
+    return ["failed", "cancelled"].includes(mission.status);
+  });
+  const rows = filtered.length
+    ? filtered.map((mission) => `
         <button type="button" class="mission-row${mission.id === state?.mission?.id ? " is-selected" : ""}"
                 data-action="load-mission" data-mission="${esc(mission.id)}">
           <span class="id">#${esc(mission.id)}</span>
@@ -678,13 +821,24 @@ function missionsMarkup() {
             <span>${mission.tasks_done}/${mission.tasks_total} · ${mission.progress}%</span>
           </span>
         </button>`).join("")
-    : '<div class="empty-line">Aucune mission enregistrée. Créez une demande via Telegram ou la CLI.</div>';
+    : '<div class="empty-line">Aucune mission pour ce filtre.</div>';
 
   return `
     <section class="card">
       <div class="card-head">
         <span class="eyebrow">Missions récentes</span>
-        <button type="button" class="copy-btn" data-action="refresh-missions">Rafraîchir</button>
+        <span class="badge-row">
+          <button type="button" class="copy-btn" data-action="follow-latest" title="Suivre la mission la plus récente">Dernière</button>
+          <button type="button" class="copy-btn" data-action="refresh-missions">Rafraîchir</button>
+        </span>
+      </div>
+      <div class="filter-row">
+        ${filters
+          .map(
+            ([value, label]) =>
+              `<button type="button" class="chip${missionFilter === value ? " is-active" : ""}" data-action="filter-missions" data-filter="${value}">${label}</button>`,
+          )
+          .join("")}
       </div>
       <div class="mission-list">${rows}</div>
     </section>
@@ -728,6 +882,13 @@ function reportsMarkup() {
       </section>`;
   }
   const mission = state.mission;
+  const preview = reportLoading
+    ? '<p class="empty-line">Chargement du rapport…</p>'
+    : reportError
+      ? `<p class="empty-line">${esc(reportError)}</p>`
+      : reportHtml
+        ? `<div class="report-preview">${reportHtml}</div>`
+        : '<p class="empty-line">Chargement du rapport…</p>';
   return `
     <section class="card">
       <div class="card-head">
@@ -737,7 +898,19 @@ function reportsMarkup() {
       <div class="mission-id">#${esc(mission.id)}</div>
       <div class="detail-section">
         <h3>Rapport Markdown</h3>
-        ${mission.report_path ? pathMarkup(mission.report_path) : '<p class="empty-line">Aucun rapport Markdown enregistré.</p>'}
+        ${
+          mission.report_path
+            ? `${pathMarkup(mission.report_path)}
+               <div class="report-actions">
+                 <a class="copy-btn" href="/report/${encodeURIComponent(mission.id)}" target="_blank" rel="noopener">Ouvrir dans un onglet</a>
+                 <button type="button" class="copy-btn" data-action="refresh-report">Recharger</button>
+               </div>`
+            : '<p class="empty-line">Aucun rapport Markdown enregistré.</p>'
+        }
+      </div>
+      <div class="detail-section">
+        <h3>Aperçu</h3>
+        ${preview}
       </div>
       <div class="detail-section">
         <h3>Résultats Allure 2</h3>
@@ -745,14 +918,10 @@ function reportsMarkup() {
           ? `${pathMarkup(state.allure.dir)}<p class="empty-line" style="padding-top:6px">${state.allure.total} résultats · ${state.allure.passed} réussis · ${state.allure.failed} échec(s) · ${state.allure.anomalies} anomalie(s).</p>`
           : '<p class="empty-line">Aucun résultat Allure pour cette mission.</p>'}
       </div>
-      <div class="detail-section">
-        <h3>Synthèse JSON</h3>
-        <p class="empty-line">Le reporter écrit aussi <code>reports/missions/&lt;mission&gt;.json</code> et les preuves dans le workspace local.</p>
-      </div>
     </section>
     <section class="card">
-      <span class="eyebrow">Rendu HTML</span>
-      <div class="empty-line">La CLI Allure est optionnelle et gratuite : <code>allure serve reports\\allure-results\\&lt;mission&gt;</code>. Les fichiers JSON restent autonomes.</div>
+      <span class="eyebrow">Synthèse JSON</span>
+      <p class="empty-line">Le reporter écrit aussi <code>reports/missions/&lt;mission&gt;.json</code> et les preuves dans le workspace local.</p>
     </section>`;
 }
 
@@ -827,6 +996,7 @@ function setView(view) {
   detailReturn = view === "missions" || view === "agents" || view === "reports" ? view : "overview";
   scene?.select(null);
   if (view === "missions") fetchMissions();
+  if (view === "reports") fetchReport();
   renderNav();
   renderSide();
 }
@@ -890,8 +1060,36 @@ side.addEventListener("click", (event) => {
   else if (action === "open-agent") openAgent(target.dataset.agent);
   else if (action === "load-mission") loadMission(target.dataset.mission);
   else if (action === "refresh-missions") fetchMissions();
+  else if (action === "follow-latest") {
+    fetchMissions().then(() => {
+      if (missions.length) loadMission(missions[0].id);
+    });
+  } else if (action === "filter-missions") {
+    missionFilter = target.dataset.filter || "all";
+    renderSide();
+  } else if (action === "refresh-report") fetchReport();
   else if (action === "copy") copyPath(target.dataset.copy);
 });
+
+const fullscreenButton = document.getElementById("fullscreen-btn");
+if (fullscreenButton) {
+  fullscreenButton.addEventListener("click", async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      showToast("Plein écran indisponible dans ce navigateur.");
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    fullscreenButton.textContent = document.fullscreenElement
+      ? "⛶ Quitter le plein écran"
+      : "⛶ Plein écran";
+  });
+}
 
 stage.addEventListener("agent-select", (event) => {
   openAgent(event.detail.agentId);
@@ -930,6 +1128,7 @@ function watchForMission() {
 
 async function init() {
   setConnection("connecting", "Connexion…");
+  tickElapsed();
   let data;
   try {
     data = await fetchState(currentMissionId);

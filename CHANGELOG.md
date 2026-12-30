@@ -24,6 +24,43 @@ retard. En cas de doute, mettre à jour les trois.
 
 ---
 
+## [0.13.0] - 2026-12-30 - Bureau virtuel enrichi et image live Telegram
+
+### Ajouté
+
+- **Image live du bureau dans Telegram** : pendant `/testapi`, `/testui`,
+  `/testall`, `/testchange`, `/testanalyst`, `/testdesign` et `/approve`, le bot
+  envoie une capture JPEG du bureau puis remplace la photo toutes les 2,5 s
+  (`OFFICE_IMAGE_INTERVAL_SECONDS`) avec une légende étape / % / temps écoulé.
+  Le serveur du bureau est démarré automatiquement sur la boucle locale si
+  besoin ; en cas d'échec (Playwright, Telegram, 429), repli silencieux sur le
+  message texte de progression. Désactivable via `OFFICE_LIVE_IMAGE=false`.
+- **Rapports lisibles** : endpoints locaux `/report/<mission_id>` (page HTML)
+  et `/api/report?mission_id=<id>` (fragment HTML JSON), avec rendu Markdown sûr
+  (titres, listes, tableaux, code, gras) et expurgation des secrets.
+- **Aperçu du rapport dans le bureau** : l'onglet Rapports affiche le rendu HTML
+  du rapport, un bouton « Ouvrir dans un onglet » et « Recharger ».
+- **Contexte de mission dans le bureau** : périmètre (`scope`), étape en cours,
+  temps écoulé, carte des changements en attente (`pending_change`).
+- **Missions** : filtres (Toutes / En cours / Terminées / Échec-annulée) et
+  bouton « Dernière » pour suivre la mission la plus récente.
+- **Plein écran** : bouton dédié dans la barre de la scène.
+
+### Modifié
+
+- **Résultat de mission Telegram** : le chemin local du rapport est affiché en
+  bloc `<code>` (plus de lien automatique vers un domaine `.md`) et un bouton
+  « Ouvrir le rapport » pointe vers le bureau local.
+- **Pied de page du bureau** : « Déterministe · 0 € · aucun scheduler ».
+- Version `0.13.0`.
+
+### Vérifié
+
+- `ruff check .` : aucune erreur.
+- Suite complète : **242 passed**, hors ligne, sans clé.
+
+---
+
 ## [0.12.0] - 2026-12-30 - Lisibilité Telegram, progression et désactivation de Gemini
 
 ### Ajouté
