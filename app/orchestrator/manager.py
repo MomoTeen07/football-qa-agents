@@ -84,10 +84,15 @@ class Manager:
     # ------------------------------------------------------------------
     # Cycle de vie d'une mission
     # ------------------------------------------------------------------
-    def create_mission(self, instruction: str) -> Mission:
-        requires_approval, reason = mission_requires_approval(instruction)
+    def create_mission(
+        self, instruction: str, *, scope: str | None = None
+    ) -> Mission:
+        requires_approval, reason = mission_requires_approval(
+            instruction, scope=scope
+        )
         mission = Mission(
             instruction=instruction,
+            scope=scope,
             requires_approval=requires_approval,
             approval_reason=reason,
         )
@@ -97,6 +102,7 @@ class Manager:
             "mission_created",
             payload={
                 "instruction": instruction,
+                "scope": scope,
                 "requires_approval": requires_approval,
                 "approval_reason": reason,
             },

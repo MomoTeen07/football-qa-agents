@@ -1,8 +1,8 @@
 # PROJECT_CONTEXT — Football QA Agents
 
-Date du point de reprise : 24 décembre 2026  
-Dernière action terminée : **0.10.0 — détecteur de changements (POC) + aperçu Telegram** (24 décembre 2026). `scripts/detect_changes.py` compare le dépôt `Football` au dernier SHA enregistré (`workspace/change_state.json`), classe les fichiers par zone et compare l'OpenAPI de la stack de test ; `app/orchestrator/change_plan.py` propose un plan de tests déterministe (enrichi par Gemini si activé) et une recommandation de synchronisation, sans rien exécuter. Côté Telegram, `/changes` (ou texte libre « quoi de neuf », « changements », « nouveautés ») affiche l'aperçu avec deux boutons : **Synchroniser la stack de test** (rebuild Docker explicite puis `record_baseline(..., synced=True)`) ou **Ignorer pour l'instant** (`acknowledge_changes`, sans rebuild). `--record` mémorise SHA + snapshot après validation ; sans clic/option, l'état n'est pas modifié. Suite : **213 passed**, `ruff check .` sans erreur.  
-État global : **phases 1 à 9 terminées ; POC détecteur de changements livré (0.10.0)**.
+Date du point de reprise : 30 décembre 2026  
+Dernière action terminée : **0.11.0 — commandes Telegram explicites et test des changements** (30 décembre 2026). Le texte libre est désactivé. Telegram expose `/changes` (alias `/change`) avec commits, fichiers, extrait du diff Git, diff OpenAPI et boutons **Synchroniser** / **Ignorer** / **📄 Voir le diff complet** ; `/testchange` teste les changements synchronisés conservés dans `pending_change` ; `/testanalyst`, `/testdesign`, `/testapi`, `/testui`, `/testdevops`, `/testall`, `/testreport` ciblent chaque agent via un `scope` explicite stocké en SQLite. Les commandes de test s'exécutent directement sauf `/testdevops` (`/approve` obligatoire). Suite : **233 passed**, `ruff check .` sans erreur.  
+État global : **phases 1 à 9 terminées ; détecteur de changements (0.10.0) et commandes explicites (0.11.0) livrés**.
 > **Point de reprise — lire ceci en premier**
 >
 > - `main` contient les phases 1 à 8, y compris le **test réel du bot
@@ -11,7 +11,7 @@ Dernière action terminée : **0.10.0 — détecteur de changements (POC) + aper
 > - Puis :
 >   1. `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
 >   2. `.venv\Scripts\python.exe -m ruff check .` → attendu **All checks passed**
->   3. `.venv\Scripts\python.exe -m pytest` → attendu **`213 passed`**
+>   3. `.venv\Scripts\python.exe -m pytest` → attendu **`233 passed`**
 >   4. `.venv\Scripts\python.exe -m playwright install chromium`
 >   5. démarrer la stack `football-qa-test`, puis `.venv\Scripts\python.exe scripts\run_phase6_mission.py`
 >   6. POC détecteur de changements : `.venv\Scripts\python.exe scripts\detect_changes.py` (aucune exécution de test ; `--record` pour mémoriser après validation) ; côté Telegram : `/changes` puis bouton **Synchroniser la stack de test** ou **Ignorer pour l'instant**
@@ -118,7 +118,7 @@ Construire un système multi-agents QA local pour l’application `football-qa`,
   installées.
 - `.env` complété : **clés Gemini et Telegram disponibles**,
   `REAL_AGENTS_ENABLED=true`. Les valeurs ne sont jamais affichées.
-- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **213 passed**.
+- Suite de tests : `.venv\Scripts\python.exe -m pytest` → **233 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l’exécution UI réelle fonctionne.
 - Dépôt Git initialisé sur la branche `main` (commit initial `2a3c929`) ;
@@ -142,7 +142,7 @@ on travaille.**
 | Stack de test Docker | opérationnelle | opérationnelle |
 | `.env` | clés Gemini + Telegram présentes | clés Gemini + Telegram présentes |
 | Python | 3.12 avec `.venv` existant | 3.12.10, `.venv` prêt |
-| Tests | 213 après `git pull` sur `main` | **213 passed** |
+| Tests | 233 après `git pull` sur `main` | **233 passed** |
 
 Conséquences :
 
@@ -172,7 +172,7 @@ git pull --ff-only origin main
 
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .venv\Scripts\python.exe -m ruff check .   # attendu : All checks passed
-.venv\Scripts\python.exe -m pytest          # attendu : 213 passed
+.venv\Scripts\python.exe -m pytest          # attendu : 233 passed
 .venv\Scripts\python.exe -m playwright install chromium
 ```
 

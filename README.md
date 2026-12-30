@@ -7,8 +7,10 @@
 ![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-1C3C3C?logo=langchain&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT-3DA639)
 
-> **Statut : 0.10.x — fonctionnel et durci, utilisé en local.**
-> Les 9 phases de construction sont terminées ; le POC « détecteur de changements » est ajouté en 0.10.0. Le système n'est pas déployé publiquement et
+> **Statut : 0.11.x — fonctionnel et durci, utilisé en local.**
+> Les 9 phases de construction sont terminées ; le détecteur de changements
+> (0.10.0) et les commandes Telegram explicites par agent (0.11.0) sont
+> disponibles. Le système n'est pas déployé publiquement et
 > nécessite un environnement local (voir **Limites**).
 > Points ouverts : [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
@@ -16,9 +18,10 @@
 
 ## En 30 secondes
 
-Une instruction en langage naturel envoyée à un bot Telegram devient une **mission de test** :
+Une **commande Telegram explicite** (ex. `/testapi`, `/testui`, `/testall`,
+`/testchange`) devient une **mission de test** :
 planification → analyse de l'API cible → conception des cas → exécution API et UI →
-rapport Markdown, JSON et résultats Allure.
+rapport Markdown, JSON et résultats Allure. Le texte libre est désactivé.
 
 Rien n'est périodique ni automatique : **aucun scheduler**, aucune mission ne part sans
 déclenchement explicite, et toute action sensible (Git, PR, publication) exige une approbation.
@@ -50,8 +53,8 @@ Vue simplifiée : 7 agents spécialisés autour d'un manager. Le code de chaque 
 
 ## Ce qui est réellement vérifié
 
-- **213 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
-  sécurité, bureau virtuel, agents, détecteur de changements, boutons Telegram, cohérence documentaire. Ce chiffre ne décrit **pas** les
+- **233 tests** couvrent l'orchestrateur lui-même — store SQLite, reprise après interruption,
+  sécurité, bureau virtuel, agents, détecteur de changements, commandes Telegram, cohérence documentaire. Ce chiffre ne décrit **pas** les
   tests générés pour l'application cible.
 - **CI** : `ruff check` puis `pytest` sur chaque pull request et sur `main`, Python 3.12,
   sans clé et sans réseau.
@@ -98,16 +101,34 @@ et propose un plan de tests, sans l'exécuter :
 - N'exécute aucun test et ne crée aucune mission automatique.
 - Plan déterministe (zones API/UI + diff OpenAPI) ; Gemini enrichit la synthèse
   si activé, avec repli silencieux.
-- Côté Telegram : `/changes` (ou texte libre « quoi de neuf », « changements »,
-  « nouveautés ») affiche l'aperçu et deux boutons explicites —
-  **Synchroniser la stack de test** (rebuild Docker puis enregistrement du SHA)
-  ou **Ignorer pour l'instant** (aucun rebuild, la stack reste en retard
-  visiblement).
+- Côté Telegram : `/changes` (alias `/change`) affiche commits, **fichiers
+  modifiés**, **extrait du diff Git**, diff OpenAPI, recommandation et plan,
+  avec les boutons **Synchroniser la stack de test**, **Ignorer pour l'instant**
+  et **📄 Voir le diff complet**.
+- Après synchronisation, `/testchange` teste uniquement les changements
+  détectés (API, UI ou les deux) ; `/testapi`, `/testui`, `/testall`,
+  `/testanalyst`, `/testdesign`, `/testreport` et `/testdevops` ciblent chaque
+  agent. Le texte libre est désactivé et ne crée aucune mission.
 - Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
-  cours… » (puis l'aperçu). Une commande mal orthographiée (`/change`) suggère
-  la plus proche (`/changes`) ; un mot seul ressemblant à une commande (`help`)
-  renvoie « tapez `/help` » ; les mots seuls `change`, `changes`, `changement`
-  déclenchent l'aperçu.
+  cours… » (puis l'aperçu). Une commande inconnue proche est suggérée
+  (`/changez` → `/change` ou `/changes`).
+
+## Commandes Telegram
+
+| Commande | Rôle |
+|---|---|
+| `/changes` (alias `/change`) | Aperçu des changements (fichiers + extrait du diff + OpenAPI) et boutons Synchroniser / Ignorer / Voir le diff complet |
+| `/testchange` | Teste uniquement les changements synchronisés en attente (API, UI ou les deux) |
+| `/testanalyst`, `/testdesign` | QA Analyst / Test Designer |
+| `/testapi` | API Tester + API Automation (s'exécute directement) |
+| `/testui` | UI Automation Playwright (s'exécute directement) |
+| `/testall` | Campagne complète API + UI |
+| `/testdevops` | Prépare la branche/PR DevOps ; `/approve <id>` obligatoire |
+| `/testreport [mission_id]` | Affiche le dernier rapport (ou celui d'une mission) |
+| `/missions`, `/status <id>`, `/approve <id>`, `/stop <id>` | Suivi et contrôle des missions |
+
+Le **texte libre est désactivé** : un message hors commande reçoit un refus
+explicite et ne crée aucune mission.
 
 ## Structure
 

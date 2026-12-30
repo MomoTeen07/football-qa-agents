@@ -19,8 +19,8 @@ Système multi-agents QA pour tester l'application locale `football-qa`.
 - Toute modification doit aussi mettre à jour **`README.md`** et
   **`PROJECT_CONTEXT.md`**. Une PR n'est pas terminée si l'un des trois fichiers
   est en retard.
-- Dernière entrée publiée : **0.10.0 — Détecteur de changements (POC)**
-  (24 décembre 2026). Phase 9 terminée ; rapport final :
+- Dernière entrée publiée : **0.11.0 — Commandes Telegram explicites et test
+  des changements** (30 décembre 2026). Phase 9 terminée ; rapport final :
   `reports/phase-9-hardening.md`.
 
 ## Intégration continue
@@ -55,7 +55,7 @@ tests/                Tests du système multi-agents
 - `.env` complété : **clés Gemini et Telegram disponibles**,
   `REAL_AGENTS_ENABLED=true` → agents réels actifs. Les valeurs ne sont
   jamais affichées ni versionnées.
-- `.venv\Scripts\python.exe -m pytest` → **213 passed**.
+- `.venv\Scripts\python.exe -m pytest` → **233 passed**.
 - `playwright==1.64.1` installé et **Chromium présent** dans
   `%LOCALAPPDATA%\ms-playwright` : l'exécution UI réelle est possible.
 - Projet cible `football-qa` présent à côté du projet QA
@@ -79,7 +79,7 @@ régression : il faut d'abord identifier la machine.
 | Projet cible `football-qa` | présent | présent |
 | Stack de test Docker | opérationnelle | opérationnelle |
 | Clés Gemini / Telegram | présentes dans `.env` | présentes dans `.env` |
-| Tests unitaires | à jour après `git pull` sur `main` | **213 passed** |
+| Tests unitaires | à jour après `git pull` sur `main` | **233 passed** |
 
 Les deux PC permettent désormais les missions réelles. Sur le PC personnel, le
 projet cible est une copie de travail du dépôt `Football` ; en cas de
@@ -217,30 +217,33 @@ reste déterministe. `--record` enregistre le SHA et le snapshot OpenAPI après
 validation ; sans cette option, l'état n'est pas modifié. Options : `--repo`,
 `--remote`, `--branch`, `--no-fetch`, `--json`.
 
-Côté Telegram, `/changes` (ou un texte libre contenant « quoi de neuf »,
-« changements », « nouveautés »…) affiche le même aperçu et propose deux
-boutons inline : **Synchroniser la stack de test** (lance
+Côté Telegram, `/changes` (alias `/change`) affiche les commits, la liste des
+**fichiers modifiés** (statut, zone), un **extrait du diff Git**, le diff OpenAPI,
+la recommandation et le plan. Trois boutons inline : **Synchroniser la stack de
+test** (lance
 `docker compose -f infra/docker-compose.test.yml -p football-qa-test up --build -d --wait`
-puis enregistre `last_sha`, `synced_sha` et le snapshot OpenAPI) ou **Ignorer
-pour l'instant** (avance seulement `last_sha`, sans rebuild ; la stack reste
-signalée en retard). Un clic dont le SHA ne correspond plus à la révision
-courante est refusé.
+puis enregistre `last_sha`, `synced_sha`, le snapshot OpenAPI et la plage
+`pending_change`), **Ignorer pour l'instant** (avance seulement `last_sha`, sans
+rebuild ; la stack reste signalée en retard et la plage en attente est effacée)
+et **📄 Voir le diff complet** (`change:diff:<sha>`). Un clic dont le SHA ne
+correspond plus à la révision courante est refusé.
 
 Retour immédiat : `/changes` envoie d'abord « ⏳ Analyse des changements en
-cours… » (avec indicateur d'activité) puis l'aperçu. Une commande inconnue
-proche d'une commande existante (`/change`) affiche « Vouliez-vous dire
-/changes ? » ; un mot seul ressemblant à une commande (`help`, `status`…)
-affiche « Commande incomplète : tapez `/help` ». Les mots seuls `change`,
-`changes`, `changement` déclenchent aussi l'aperçu.
+cours… » (avec indicateur d'activité) puis l'aperçu. Le **texte libre est
+désactivé** : toute phrase hors commande reçoit un refus explicite et ne crée
+aucune mission.
 
 État local (`workspace/change_state.json`) : `last_sha` (référence de
 comparaison), `synced_sha` (dernière stack réellement reconstruite), `openapi`
-(snapshot). Aucune action n'est déclenchée sans clic ou commande explicite.
+(snapshot) et `pending_change` (plage de changements synchronisés à tester via
+`/testchange`, avec drapeaux `api` / `ui`). Aucune action n'est déclenchée sans
+clic ou commande explicite.
 
 ## Telegram
 
-Le bot fonctionne uniquement en polling, sur message explicite d'un utilisateur
-présent dans l'allowlist. Aucun scheduler ni mission automatique.
+Le bot fonctionne uniquement en polling, sur **commande explicite** d'un
+utilisateur présent dans l'allowlist. Aucun scheduler ni mission automatique.
+Le texte libre est désactivé.
 
 ```powershell
 # Démarrer le bot après avoir renseigné TELEGRAM_BOT_TOKEN dans .env
@@ -251,12 +254,26 @@ présent dans l'allowlist. Aucun scheduler ni mission automatique.
 |---|---|
 | `/start` | Présentation et rappel des commandes |
 | `/help` | Aide |
-| `/changes` | Aperçu des changements (commits, zones, OpenAPI, plan) + boutons Synchroniser / Ignorer |
+| `/changes` (alias `/change`) | Aperçu des changements (commits, fichiers, extrait du diff, OpenAPI, plan) + boutons Synchroniser / Ignorer / Voir le diff complet |
+| `/testchange` | Teste uniquement les changements synchronisés en attente (API, UI ou les deux) ; refuse si la stack est en retard |
+| `/testanalyst` | Mission QA Analyst (analyse et stratégie) |
+| `/testdesign` | Mission Test Designer (conception des cas) |
+| `/testapi` | Mission API : API Tester + API Automation |
+| `/testui` | Mission UI : UI Automation (Playwright) |
+| `/testall` | Campagne complète API + UI |
+| `/testdevops` | Prépare la branche/PR DevOps — **`/approve <id>` obligatoire** |
+| `/testreport [mission_id]` | Affiche le dernier rapport ou celui d'une mission |
 | `/status <mission_id>` | Statut, tâches et dernier événement |
 | `/missions` | Missions récentes |
 | `/approve <mission_id>` | Approbation explicite puis exécution |
 | `/stop <mission_id>` | Demande d'annulation |
-| Texte libre | Création puis exécution d'une mission |
+| Texte libre | **Désactivé** : refus explicite, aucune mission créée |
+
+Les commandes `/testanalyst`, `/testdesign`, `/testapi`, `/testui` et
+`/testall` s'exécutent directement sur la stack de test isolée (commande
+explicite = intention). Seul `/testdevops` attend `/approve`. Chaque mission
+conserve son périmètre `scope` dans SQLite (`analyst`, `design`, `api`, `ui`,
+`devops`, `all`).
 
 Validation **en réel** (10 novembre 2026, bot `@Quaresma_QA_bot`, sans
 `409 Conflict`) :
@@ -287,8 +304,8 @@ session.
 
 Une mission peut durer plusieurs minutes. Le bot ne reste donc jamais muet :
 
-1. **réponse immédiate** : `Mission <id> créée. ⏳ Exécution en cours…` (texte
-   libre) ou `Mission <id> approuvée. ⏳ Exécution en cours…` (`/approve`) ;
+1. **réponse immédiate** : `Mission <id> créée. ⏳ Exécution en cours…`
+   (commande `/test…` ou `/testchange`) ou `Mission <id> approuvée. ⏳ Exécution en cours…` (`/approve`) ;
 2. **indicateur « en train d'écrire »** renvoyé toutes les 4 s pendant toute
    l'exécution ;
 3. **résultat final** dans le même fil, avec le statut, la **durée réelle** et

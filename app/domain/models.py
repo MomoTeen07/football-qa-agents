@@ -39,6 +39,7 @@ class TaskStatus(str, Enum):
 class Mission(BaseModel):
     id: str = Field(default_factory=new_id)
     instruction: str
+    scope: str | None = None
     status: MissionStatus = MissionStatus.CREATED
     requires_approval: bool = False
     approval_reason: str | None = None

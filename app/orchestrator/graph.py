@@ -47,7 +47,7 @@ def build_graph(
         if mission is None:
             raise ValueError(f"Mission introuvable : {mission_id}")
 
-        plan = build_plan(mission.instruction)
+        plan = build_plan(mission.instruction, scope=mission.scope)
         existing = {task.key: task for task in store.list_tasks(mission_id)}
         task_ids: dict[str, str] = {}
         created = 0

@@ -88,7 +88,11 @@ EXTERNAL_KEYWORDS = (
 )
 
 
-def mission_requires_approval(instruction: str) -> tuple[bool, str | None]:
+def mission_requires_approval(
+    instruction: str, *, scope: str | None = None
+) -> tuple[bool, str | None]:
+    if scope == "devops":
+        return True, "publication d'une branche et d'une pull request"
     text = f" {instruction.lower()} "
     groups = [
         ("test de sécurité intrusif", INTRUSIVE_KEYWORDS),
@@ -103,12 +107,38 @@ def mission_requires_approval(instruction: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def build_plan(instruction: str) -> list[dict]:
-    text = f" {instruction.lower()} "
-    full = any(keyword in text for keyword in FULL_KEYWORDS)
-    wants_api = full or any(keyword in text for keyword in API_KEYWORDS)
-    wants_ui = full or any(keyword in text for keyword in UI_KEYWORDS)
-    wants_devops = any(keyword in text for keyword in DEVOPS_KEYWORDS)
+SCOPE_ANALYST = "analyst"
+SCOPE_DESIGN = "design"
+SCOPE_API = "api"
+SCOPE_UI = "ui"
+SCOPE_DEVOPS = "devops"
+SCOPE_ALL = "all"
+VALID_SCOPES = frozenset(
+    {
+        SCOPE_ANALYST,
+        SCOPE_DESIGN,
+        SCOPE_API,
+        SCOPE_UI,
+        SCOPE_DEVOPS,
+        SCOPE_ALL,
+    }
+)
+
+
+def build_plan(instruction: str, *, scope: str | None = None) -> list[dict]:
+    if scope is not None and scope not in VALID_SCOPES:
+        raise ValueError(f"Périmètre de mission inconnu : {scope}")
+    if scope is not None:
+        full = scope == SCOPE_ALL
+        wants_api = scope in {SCOPE_API, SCOPE_ALL}
+        wants_ui = scope in {SCOPE_UI, SCOPE_ALL}
+        wants_devops = scope == SCOPE_DEVOPS
+    else:
+        text = f" {instruction.lower()} "
+        full = any(keyword in text for keyword in FULL_KEYWORDS)
+        wants_api = full or any(keyword in text for keyword in API_KEYWORDS)
+        wants_ui = full or any(keyword in text for keyword in UI_KEYWORDS)
+        wants_devops = any(keyword in text for keyword in DEVOPS_KEYWORDS)
 
     plan: list[dict] = [
         {
@@ -117,13 +147,16 @@ def build_plan(instruction: str) -> list[dict]:
             "title": "Analyser l'application et définir la stratégie de test",
             "depends_on": [],
         },
-        {
-            "key": "design",
-            "agent": "test_designer",
-            "title": "Concevoir les cas de test et la traçabilité",
-            "depends_on": ["analysis"],
-        },
     ]
+    if scope != SCOPE_ANALYST:
+        plan.append(
+            {
+                "key": "design",
+                "agent": "test_designer",
+                "title": "Concevoir les cas de test et la traçabilité",
+                "depends_on": ["analysis"],
+            }
+        )
 
     if wants_api:
         plan.append(

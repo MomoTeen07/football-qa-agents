@@ -26,10 +26,12 @@ from app.security import (
     redact_structure,
     validate_git_ref,
 )
+from app.tools.redaction import redact_text
 
 SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{7,64}$")
 MAX_COMMITS = 20
 MAX_FILES = 200
+MAX_DIFF_CHARS = 20000
 OPENAPI_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "options", "head"}
 )
@@ -85,13 +87,14 @@ class ChangeReport:
     openapi_spec: dict[str, Any] | None = field(
         default=None, repr=False, compare=False
     )
+    diff: str = field(default="", repr=False, compare=False)
 
     @property
     def zones(self) -> list[str]:
         return sorted({change.zone for change in self.files})
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, *, include_diff: bool = False) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "repo_dir": self.repo_dir,
             "head_ref": self.head_ref,
             "head_sha": self.head_sha,
@@ -103,6 +106,9 @@ class ChangeReport:
             "openapi": self.openapi.to_dict(),
             "warnings": list(self.warnings),
         }
+        if include_diff:
+            payload["diff"] = self.diff
+        return payload
 
 
 def classify_path(path: str) -> str:
@@ -230,6 +236,46 @@ def _write_state(settings: Settings, payload: dict[str, Any]) -> Path:
     return path
 
 
+def pending_change_payload(report: ChangeReport) -> dict[str, Any] | None:
+    """Décrit les changements à tester après synchronisation de la stack.
+
+    La référence ``last_sha`` avance dès la synchronisation ; cette plage
+    conservée dans l'état permet à ``/testchange`` de savoir précisément ce
+    qui a changé même si la détection courante ne voit plus rien.
+    """
+
+    if not report.files and not report.openapi.has_changes:
+        return None
+    zones = report.zones
+    api_touched = "api" in zones or report.openapi.has_changes
+    ui_touched = "ui" in zones
+    return {
+        "base_sha": report.base_sha,
+        "head_sha": report.head_sha,
+        "api": api_touched,
+        "ui": ui_touched,
+        "zones": zones,
+        "files": [change.to_dict() for change in report.files[:MAX_FILES]],
+        "detected_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def clear_pending_change(
+    settings: Settings, *, head_sha: str | None = None
+) -> bool:
+    """Retire la plage de changements en attente (après test ou ignition)."""
+
+    state = load_state(settings)
+    pending = state.get("pending_change")
+    if not isinstance(pending, dict):
+        return False
+    if head_sha is not None and pending.get("head_sha") != head_sha:
+        return False
+    payload = {key: value for key, value in state.items() if key != "pending_change"}
+    _write_state(settings, payload)
+    return True
+
+
 def record_baseline(
     settings: Settings, report: ChangeReport, *, synced: bool = False
 ) -> Path:
@@ -237,7 +283,9 @@ def record_baseline(
 
     À n'appeler qu'après validation explicite de l'utilisateur. Avec
     ``synced=True``, la révision est aussi marquée comme construite dans la
-    stack de test (``synced_sha``).
+    stack de test (``synced_sha``). Les changements couverts par cette
+    synchronisation sont conservés dans ``pending_change`` pour
+    ``/testchange``.
     """
 
     existing = load_state(settings)
@@ -252,10 +300,17 @@ def record_baseline(
     if synced:
         payload["synced_sha"] = report.head_sha
         payload["synced_at"] = now
+        pending = pending_change_payload(report)
+        if pending is not None:
+            payload["pending_change"] = pending
+        elif isinstance(existing.get("pending_change"), dict):
+            payload["pending_change"] = existing["pending_change"]
     elif isinstance(existing.get("synced_sha"), str):
         payload["synced_sha"] = existing["synced_sha"]
         if isinstance(existing.get("synced_at"), str):
             payload["synced_at"] = existing["synced_at"]
+        if isinstance(existing.get("pending_change"), dict):
+            payload["pending_change"] = existing["pending_change"]
     return _write_state(settings, payload)
 
 
@@ -473,6 +528,36 @@ class ChangeDetector:
                     if line.strip()
                 ]
 
+        diff_text = ""
+        if base_sha is not None:
+            patch = self._run_git(
+                repo_path,
+                "diff",
+                "--no-color",
+                "--unified=2",
+                f"{base_sha}..{head_sha}",
+            )
+        else:
+            patch = self._run_git(
+                repo_path,
+                "show",
+                "--format=",
+                "--no-color",
+                "--unified=2",
+                head_sha,
+            )
+        if patch.returncode == 0:
+            diff_text = redact_text(
+                patch.stdout, known_secrets(self.settings)
+            )
+            if len(diff_text) > MAX_DIFF_CHARS:
+                diff_text = (
+                    diff_text[:MAX_DIFF_CHARS].rstrip()
+                    + "\n… (diff tronqué)"
+                )
+        else:
+            warnings.append("Diff Git détaillé indisponible.")
+
         previous_spec = (
             state.get("openapi") if isinstance(state.get("openapi"), dict) else None
         )
@@ -508,4 +593,5 @@ class ChangeDetector:
             openapi=openapi_changes,
             warnings=warnings,
             openapi_spec=current_spec,
+            diff=diff_text,
         )
